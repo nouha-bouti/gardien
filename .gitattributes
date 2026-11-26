@@ -1,0 +1,5 @@
+# Les scripts .sh tournent dans des conteneurs Linux : fins de ligne LF obligatoires,
+# même si le dépôt est cloné sous Windows (sinon : "bad interpreter: /bin/bash^M").
+*.sh   text eol=lf
+*.tftpl text eol=lf
+Jenkinsfile text eol=lf

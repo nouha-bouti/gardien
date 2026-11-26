@@ -1,0 +1,30 @@
+# Secrets : ne jamais les mettre sur GitHub
+.env
+.env.txt
+*.tfvars
+!*.tfvars.exemple
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+crash.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Paquets des Lambda (reconstruits par lambdas/build.py)
+lambdas/build/
+
+# Divers
+lancer.ps1
+ngrok.exe
+
+# Éditeurs
+.idea/
+.vscode/

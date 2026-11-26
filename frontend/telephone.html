@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1F44">
+<title>Gardien · Validation</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --navy:#0B1F44; --nuit:#06132E; --bleu:#1D4ED8; --bleu-clair:#60A5FA; --texte:#14161B;
+          --gris:#6B7280; --vert:#047857; --rouge:#B91C1C; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; font-family:'Sora',system-ui,sans-serif; color:var(--texte); overflow-x:hidden;
+         background:radial-gradient(120% 80% at 50% 0%, #163A7A 0%, var(--navy) 45%, var(--nuit) 100%);
+         display:flex; flex-direction:column; align-items:center; min-height:100vh; padding:20px 18px 28px; }
+
+  /* Sol en grille 3D qui défile */
+  .sol { position:fixed; left:-50%; right:-50%; bottom:-10%; height:60%; z-index:0; pointer-events:none;
+         background-image:linear-gradient(rgba(96,165,250,.35) 1px, transparent 1px),
+                          linear-gradient(90deg, rgba(96,165,250,.35) 1px, transparent 1px);
+         background-size:48px 48px; transform:perspective(320px) rotateX(68deg); transform-origin:center top;
+         -webkit-mask-image:linear-gradient(to top, #000 10%, transparent 85%);
+                 mask-image:linear-gradient(to top, #000 10%, transparent 85%);
+         animation:defile 3s linear infinite; }
+  @keyframes defile { to { background-position:0 48px; } }
+
+  .barre { position:relative; z-index:1; width:100%; max-width:420px; display:flex; justify-content:space-between;
+           align-items:center; color:#F3F4F6; }
+  .logo { font-size:18px; font-weight:700; letter-spacing:-.3px; } .logo span { color:var(--bleu-clair); }
+  .tag { font-size:12px; color:#FCA5A5; display:flex; align-items:center; gap:6px; }
+  .tag i { width:7px; height:7px; border-radius:50%; background:#F87171; animation:clignote 1.2s infinite; }
+  @keyframes clignote { 50% { opacity:.25; } }
+
+  /* Pièce 3D (bouclier) qui tourne */
+  .scene-piece { position:relative; z-index:1; width:112px; height:112px; margin:34px 0 44px; perspective:600px; }
+  .piece { position:absolute; inset:0; transform-style:preserve-3d; animation:tourne 6s linear infinite; }
+  .piece > div { position:absolute; inset:0; border-radius:50%; }
+  .face { display:flex; align-items:center; justify-content:center; backface-visibility:hidden;
+          background:radial-gradient(circle at 35% 30%, #93C5FD, #2563EB 55%, #1E3A8A);
+          box-shadow:inset 0 0 0 4px rgba(255,255,255,.25), inset 0 -10px 18px rgba(0,0,0,.25); }
+  .face.avant { transform:translateZ(7px); }
+  .face.arriere { transform:rotateY(180deg) translateZ(7px); }
+  .tranche { background:#1E40AF; }
+  .ombre { position:absolute; left:18%; right:18%; bottom:-26px; height:14px; border-radius:50%;
+           background:rgba(0,0,0,.45); filter:blur(6px); animation:ombre 6s ease-in-out infinite; }
+  @keyframes tourne { to { transform:rotateY(360deg); } }
+  @keyframes ombre { 25%, 75% { transform:scaleX(.55); } }
+
+  /* Carte qui s'incline (gyroscope / doigt) et se retourne après la décision */
+  .scene { position:relative; z-index:1; width:100%; max-width:420px; perspective:1100px; }
+  .carte { position:relative; display:grid; transform-style:preserve-3d;
+           transition:transform .9s cubic-bezier(.2,.8,.2,1); }
+  .carte.retournee { transform:rotateY(180deg) !important; }
+  .cote { grid-area:1 / 1; position:relative; border-radius:28px; backface-visibility:hidden; -webkit-backface-visibility:hidden;
+          background:#fff; padding:26px 22px 22px; display:flex; flex-direction:column; gap:16px;
+          box-shadow:0 30px 60px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.6) inset; }
+  /* Une face cachée reçoit quand même les clics : on les coupe selon le côté visible */
+  .cote.dos { pointer-events:none; }
+  .carte.retournee .cote:not(.dos) { pointer-events:none; }
+  .cote.dos { transform:rotateY(180deg); align-items:center; justify-content:center; text-align:center; gap:14px; }
+  .reflet { position:absolute; inset:0; border-radius:28px; pointer-events:none;
+            background:linear-gradient(115deg, transparent 30%, rgba(255,255,255,.55) 48%, transparent 62%);
+            mix-blend-mode:soft-light; opacity:.0; transition:opacity .3s; }
+
+  .petit { font-size:13px; color:var(--gris); }
+  .titre { font-size:22px; font-weight:600; letter-spacing:-.4px; line-height:1.25; }
+  .montant { font-size:40px; font-weight:300; letter-spacing:-1px; line-height:1; color:var(--navy);
+             transform:translateZ(40px); }
+  .infos { display:flex; flex-direction:column; border-top:1px solid #E5E7EB; }
+  .info { display:flex; justify-content:space-between; gap:12px; font-size:14px; padding:11px 0; border-bottom:1px solid #E5E7EB; }
+  .info span { color:var(--gris); } .info b { font-weight:600; text-align:right; }
+
+  /* Boutons en relief */
+  .boutons { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; }
+  button { height:64px; border-radius:18px; font:inherit; font-size:17px; font-weight:600; cursor:pointer;
+           transition:transform .08s, box-shadow .08s; }
+  .non { border:1px solid #F3C4C4; background:#fff; color:var(--rouge); box-shadow:0 6px 0 #F3C4C4; }
+  .oui { border:0; background:linear-gradient(180deg, #3B6CF0, var(--bleu)); color:#fff; box-shadow:0 6px 0 #1739A3; }
+  button:active:not(:disabled) { transform:translateY(5px); box-shadow:0 1px 0 currentColor; }
+  .oui:active:not(:disabled) { box-shadow:0 1px 0 #1739A3; }
+  .non:active:not(:disabled) { box-shadow:0 1px 0 #F3C4C4; }
+  button:disabled { opacity:.55; cursor:default; }
+
+  .icone { width:96px; height:96px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+           box-shadow:0 18px 30px rgba(0,0,0,.18), inset 0 -8px 14px rgba(0,0,0,.18); }
+  .icone.ok { background:radial-gradient(circle at 35% 30%, #6EE7B7, #059669 60%, #065F46); }
+  .icone.ko { background:radial-gradient(circle at 35% 30%, #FCA5A5, #DC2626 60%, #7F1D1D); }
+  .dos h1 { margin:0; font-size:28px; font-weight:600; letter-spacing:-.6px; }
+  .dos p { margin:0; font-size:15px; color:var(--gris); line-height:1.5; max-width:280px; }
+
+  .message { position:relative; z-index:1; width:100%; max-width:420px; margin-top:24px; background:#fff;
+             border-radius:28px; padding:32px 24px; box-shadow:0 30px 60px rgba(0,0,0,.45); }
+  .message h1 { margin:0 0 8px; font-size:26px; font-weight:600; letter-spacing:-.6px; }
+  .message p { margin:0; font-size:15px; color:var(--gris); line-height:1.5; }
+  [hidden] { display:none !important; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .piece, .ombre, .sol, .tag i { animation:none; }
+    .carte { transition:none; }
+  }
+</style>
+</head>
+<body>
+<div class="sol" aria-hidden="true"></div>
+
+<div class="barre">
+  <div class="logo">gardien<span>.</span></div>
+  <div class="tag" id="tag"><i></i>Validation demandée</div>
+</div>
+
+<div class="scene-piece" aria-hidden="true">
+  <div class="piece" id="piece">
+    <div class="face avant">
+      <svg width="52" height="58" viewBox="0 0 22 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"><path d="M11 1.5 20 5v6.5c0 5.5-3.8 9.6-9 11-5.2-1.4-9-5.5-9-11V5z"/><path d="M7 12l3 3 5-6" stroke-linecap="round"/></svg>
+    </div>
+    <div class="face arriere">
+      <svg width="52" height="58" viewBox="0 0 22 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"><path d="M11 1.5 20 5v6.5c0 5.5-3.8 9.6-9 11-5.2-1.4-9-5.5-9-11V5z"/></svg>
+    </div>
+  </div>
+  <div class="ombre"></div>
+</div>
+
+<div class="scene" id="scene" hidden>
+  <div class="carte" id="carte">
+    <div class="cote">
+      <div>
+        <div class="petit">L'agent veut :</div>
+        <div class="titre" id="titre"></div>
+      </div>
+      <div class="montant" id="montant"></div>
+      <div class="infos">
+        <div class="info"><span>Fournisseur</span><b id="fournisseur"></b></div>
+        <div class="info"><span>Règle</span><b id="regle"></b></div>
+        <div class="info"><span>Raison de l'agent</span><b id="raison"></b></div>
+      </div>
+      <div class="boutons">
+        <button class="non" id="refuser" type="button">Refuser</button>
+        <button class="oui" id="accepter" type="button">Accepter</button>
+      </div>
+      <div class="reflet" id="reflet"></div>
+    </div>
+    <div class="cote dos">
+      <div class="icone" id="icone"></div>
+      <h1 id="d-titre"></h1>
+      <p id="d-texte"></p>
+    </div>
+  </div>
+</div>
+
+<div class="message" id="message">
+  <h1 id="m-titre">Chargement…</h1>
+  <p id="m-texte"></p>
+</div>
+
+<script src="config.js"></script>
+<script>
+const API = (window.GARDIEN && window.GARDIEN.api) || "/api";
+const da = n => n == null ? "—" : n.toLocaleString("fr-FR").replace(/ | /g, " ") + " DA";
+const jeton = new URLSearchParams(location.search).get("jeton");
+const carte = document.getElementById("carte"), reflet = document.getElementById("reflet");
+const ICONE_OK = '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7.5"/></svg>';
+const ICONE_KO = '<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
+
+function message(titre, texte) {
+  document.getElementById("scene").hidden = true;
+  document.getElementById("message").hidden = false;
+  document.getElementById("m-titre").textContent = titre;
+  document.getElementById("m-texte").textContent = texte;
+}
+
+/* Inclinaison 3D de la carte : gyroscope du téléphone, sinon doigt / souris */
+let fige = false;
+function incliner(rx, ry) {
+  if (fige) return;
+  carte.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
+  reflet.style.opacity = Math.min(1, (Math.abs(rx) + Math.abs(ry)) / 12);
+  reflet.style.backgroundPosition = `${50 + ry * 3}% 50%`;
+}
+const borne = (v, m) => Math.max(-m, Math.min(m, v));
+window.addEventListener("deviceorientation", e => {
+  if (e.beta == null) return;
+  incliner(borne((e.beta - 45) / 3, 10), borne(e.gamma / 3, 10));
+});
+document.addEventListener("pointermove", e => {
+  const r = carte.getBoundingClientRect();
+  incliner(borne(-((e.clientY - r.top) / r.height - .5) * 16, 8), borne(((e.clientX - r.left) / r.width - .5) * 16, 8));
+});
+document.addEventListener("pointerleave", () => incliner(0, 0));
+
+async function charger() {
+  if (!jeton) return message("Aucune demande", "Scannez le QR code reçu par email pour ouvrir une demande.");
+  let r;
+  try { r = await fetch(API + "/demande?jeton=" + encodeURIComponent(jeton)); }
+  catch { return message("Hors connexion", "Impossible de joindre le serveur Gardien."); }
+  if (!r.ok) return message("Lien expiré", "Cette demande n'existe plus.");
+  const d = await r.json();
+  if (d.statut === "traitee") {
+    if (d.choix === "expire")
+      return message("Demande expirée", `${d.titre} · ${da(d.montant)} — sans réponse à temps, elle a été refusée automatiquement.`);
+    return message(d.choix === "approve" ? "Déjà acceptée" : "Déjà refusée",
+                   `${d.titre} · ${da(d.montant)} — la décision a déjà été prise.`);
+  }
+  document.getElementById("titre").textContent = d.titre;
+  document.getElementById("montant").textContent = da(d.montant);
+  document.getElementById("fournisseur").textContent = d.fournisseur || "—";
+  document.getElementById("regle").textContent = d.regle;
+  document.getElementById("raison").textContent = d.raison_agent || "—";
+  document.getElementById("scene").hidden = false;
+  document.getElementById("message").hidden = true;
+}
+
+async function decider(choix) {
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  const r = await fetch(API + "/decision", { method:"POST", headers:{ "Content-Type":"application/json" },
+                                       body: JSON.stringify({ jeton, choix }) });
+  if (!r.ok) return charger();
+  if (navigator.vibrate) navigator.vibrate(choix === "approve" ? 60 : [60, 60, 60]);
+  const ok = choix === "approve";
+  const icone = document.getElementById("icone");
+  icone.className = "icone " + (ok ? "ok" : "ko");
+  icone.innerHTML = ok ? ICONE_OK : ICONE_KO;
+  document.getElementById("d-titre").textContent = ok ? "Action acceptée" : "Action refusée";
+  document.getElementById("d-texte").textContent = ok ? "Merci. L'agent exécute l'action." : "L'action est annulée.";
+  document.getElementById("tag").innerHTML = ok ? "Décision envoyée" : "Décision envoyée";
+  fige = true;
+  carte.classList.add("retournee");   // la carte se retourne en 3D
+}
+
+document.getElementById("accepter").onclick = () => decider("approve");
+document.getElementById("refuser").onclick = () => decider("reject");
+charger();
+</script>
+</body>
+</html>

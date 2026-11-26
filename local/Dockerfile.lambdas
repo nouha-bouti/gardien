@@ -1,0 +1,6 @@
+# Les Lambda en local (docker-compose) : même code que sur AWS
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir boto3 qrcode pypng fpdf2
+WORKDIR /app
+CMD ["python", "local/lambdas_locales.py"]

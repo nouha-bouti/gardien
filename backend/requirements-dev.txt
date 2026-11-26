@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8.0
+httpx>=0.27             # client de test FastAPI
+moto[sqs,s3,ses,secretsmanager,dynamodb,sns]>=5.0   # faux AWS pour les tests
+fpdf2>=2.7              # tests de la Lambda rapport
+pypng>=0.20220715       # QR code de la Lambda notifications

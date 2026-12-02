@@ -1,0 +1,29 @@
+# Réglages NON secrets, communs à l'api et au worker.
+# Les secrets (clé Gemma, INTERNE_TOKEN, mode MOCK, emails...) viennent du fichier .env,
+# transformé en Secret « gardien-secrets » par scripts/deployer-local.ps1 (jamais dans Git).
+# Ce ConfigMap passe APRÈS le Secret dans les pods : en cas de doublon (ex. PUBLIC_URL), il gagne.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gardien-config
+data:
+  QUEUE_MODE: "sqs"
+  AWS_DEFAULT_REGION: "us-east-1"
+  # Files SQS : trouvées par leur nom (gardien-missions, gardien-notifications)
+  SQS_ENDPOINT: ""            # local : ElasticMQ ; AWS : vide = vrai SQS
+  # Journal d'audit
+  DYNAMODB_TABLE: "gardien-audit"
+  DYNAMODB_ENDPOINT: ""       # local : LocalStack ; AWS : vide = vrai DynamoDB
+  # Base PostgreSQL (le mot de passe vient du Secret « gardien-db »)
+  DB_HOST: "postgres"
+  DB_PORT: "5432"
+  DB_NAME: "gardien"
+  DB_USER: "gardien"
+  DB_SSLMODE: "disable"
+  # Application
+  AUTH_MODE: "dev"
+  SERVIR_FRONTEND: "0"        # les pages sont servies par le pod web (nginx)
+  PAUSE_ENTRE_ACTIONS: "1.5"
+  METRICS_PORT: "9100"
+  # Adresse mise dans les liens de validation (QR code) : remplacée par chaque overlay
+  PUBLIC_URL: "http://localhost:8080"

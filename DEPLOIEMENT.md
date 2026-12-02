@@ -1,204 +1,168 @@
-# Déployer Gardien sur AWS, étape par étape
+# Déployer Gardien sur AWS (Learner Lab), étape par étape
 
-Durée : environ 45 minutes la première fois (dont 15 minutes d'attente pendant que AWS crée la base et CloudFront).
+À faire **seulement après** avoir tout réussi en local ([GUIDE-LOCAL.md](GUIDE-LOCAL.md)).
+Région : `us-east-1`. Rôle : `LabRole` partout (le Learner Lab interdit de créer des rôles IAM).
 
-## 0. Combien ça coûte
-
-Prix indicatifs pour la région Paris (`eu-west-3`), service allumé 24 h/24. Vérifiez sur [calculator.aws](https://calculator.aws).
-
-| Service | Par mois |
-| --- | --- |
-| EC2 t3.small + disque 20 Go | ~18 $ |
-| RDS db.t4g.micro + 20 Go | ~15 $ |
-| Adresse IP publique | ~3,6 $ |
-| Secrets Manager (1 secret) | 0,40 $ |
-| CloudFront, S3, SQS, Lambda, SES, Cognito, ECR, CloudWatch | ~1 à 2 $ (presque tout dans l'offre gratuite) |
-| **Total** | **~38 $** |
-
-**Avec 50 $, il faut donc éteindre quand vous ne travaillez pas** (voir l'étape 9). Allumé seulement 8 h par jour en semaine, le projet coûte environ 15 $ par mois. Pour réduire encore, mettez `instance_type = "t3.micro"` (environ −9 $). Les nouveaux comptes AWS reçoivent aussi des crédits gratuits.
-
-Terraform crée une alerte de budget qui vous écrit à 50 % et à 90 % de `budget_mensuel`.
-
-## 1. Ce qu'il faut installer
-
-- [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-- [Terraform](https://developer.hashicorp.com/terraform/install) 1.6 ou plus
-- Python 3.12 et Git
-- Un compte GitHub (pour le déploiement automatique)
-
-Connectez la CLI à votre compte, avec un utilisateur IAM administrateur et **jamais le compte root** :
-
-```bash
-aws configure          # clé d'accès, clé secrète, région eu-west-3
-aws sts get-caller-identity
+```mermaid
+flowchart LR
+  U[Navigateur / téléphone] -->|HTTP| LB[Load Balancer]
+  subgraph EKS[Amazon EKS - 2 nœuds t3.medium]
+    LB --> WEB[web x2<br>nginx]
+    WEB --> API[api x2..5<br>HPA]
+    API --> PG[(postgres<br>disque EBS gp3)]
+    W[worker x2] --> PG
+    PROM[Prometheus + Grafana] -.métriques.-> API & W
+  end
+  API -->|mission| Q1[[SQS missions]] --> W
+  W -->|plan| G[Gemma 4]
+  W -->|validation| Q2[[SQS notifications]] --> L1[Lambda notifications]
+  API & W -->|audit| DDB[(DynamoDB gardien-audit)]
+  EB[EventBridge] --> L3[Lambda expiration] & L4[Lambda rapport]
+  CW[Alarme CloudWatch<br>CPU nœuds, DLQ] --> SNS[SNS gardien-alertes] --> LI[Lambda incident]
+  LI --> DDB2[(DynamoDB incidents)] & S3R[(S3 rapports)]
+  J[Jenkins EC2] -->|images| ECR[(ECR)] --> EKS
+  J -->|kubectl set image| EKS
 ```
 
-## 2. Préparer les secrets
+## 0. Budget
 
-1. Clé Gemini (Gemma 4) : https://aistudio.google.com/apikey
-2. Copiez le fichier d'exemple et remplissez-le :
+| Ressource | Prix | 3 h de session |
+| --- | --- | --- |
+| Cluster EKS (support standard) | 0,10 $/h | 0,30 $ |
+| 2 nœuds t3.medium | 2 × 0,0416 $/h | 0,25 $ |
+| Jenkins t3.medium | 0,0416 $/h | 0,13 $ |
+| Load Balancer | ≈ 0,025 $/h | 0,08 $ |
+| Disques EBS, ECR, Lambda, SQS, DynamoDB, S3 | quelques centimes | < 0,10 $ |
+| **Total** | **≈ 0,25 $/h** | **≈ 0,85 $** |
 
-```bash
-cd infra/terraform
-cp terraform.tfvars.exemple terraform.tfvars
+**End Lab** arrête les EC2 (nœuds et Jenkins) mais **le cluster EKS et le Load Balancer continuent de coûter**.
+À la fin de chaque session de travail longue : `bash scripts/cleanup.sh`, puis tout recréer la fois suivante
+(Terraform le fait en 20 minutes). Plan conseillé : **session 1** essai complet + cleanup ; **session 2** démo et vidéo + cleanup.
+
+## 1. Avant la session (sur le PC)
+
+```powershell
+python lambdas/build.py                       # les 5 .zip des Lambda
+Copy-Item infra/terraform/aws/terraform.tfvars.exemple infra/terraform/aws/terraform.tfvars
+# remplir terraform.tfvars : interne_token (= celui du .env), acces_jenkins (votre IP/32)
 ```
 
-`terraform.tfvars` est ignoré par Git. Ne le partagez jamais.
+## 2. Identifiants du Learner Lab
 
-> Le fichier d'état de Terraform (`terraform.tfstate`) contient aussi des secrets. Il reste sur votre PC et il est ignoré par Git.
+**Start Lab** → **AWS Details** → **AWS CLI : Show** → copier le bloc dans `%USERPROFILE%\.aws\credentials`
+sous `[default]` (il change à chaque session). **Ne jamais le coller ailleurs** (chat, Git, capture).
 
-## 3. Construire les paquets des Lambda
-
-Depuis la racine du projet :
-
-```bash
-python lambdas/build.py
+```powershell
+aws sts get-caller-identity          # doit afficher un rôle « voclabs »
 ```
 
-Cela crée 4 fichiers `.zip` dans `lambdas/build/`.
+## 3. Étape 0 : état Terraform (une seule fois par compte)
 
-## 4. Créer l'infrastructure
-
-```bash
-cd infra/terraform
+```powershell
+cd infra/terraform/etat
 terraform init
-terraform plan        # lire ce qui va être créé (une centaine de ressources)
-terraform apply       # taper yes
+terraform apply                      # bucket S3 versionné + table DynamoDB de verrous
+terraform output -raw backend_hcl | Out-File -Encoding ascii ..\aws\backend.hcl
+cd ..\..\..
 ```
 
-Comptez 10 à 20 minutes (RDS et CloudFront sont les plus longs). À la fin, Terraform affiche l'adresse du site et les variables pour GitHub.
+## 4. Infrastructure (≈ 20 min)
 
-## 5. Confirmer les emails (important)
+```powershell
+terraform -chdir=infra/terraform/aws init -backend-config=backend.hcl
+terraform -chdir=infra/terraform/aws plan
+terraform -chdir=infra/terraform/aws apply
+terraform -chdir=infra/terraform/aws output
+```
 
-Vous allez recevoir plusieurs emails :
+Crée : VPC (2 sous-réseaux publics, sans NAT), cluster EKS + nœuds + modules (vpc-cni, coredns, kube-proxy,
+ebs-csi, metrics-server), 2 dépôts ECR, EC2 Jenkins, et le module `services` (SQS, DynamoDB, S3, 5 Lambda,
+EventBridge, SNS, alarmes) — **le même module que celui testé sur LocalStack**.
 
-| Email | Action |
-| --- | --- |
-| **Amazon SES** « Email Address Verification Request » (expéditeur et validateur) | Cliquer sur le lien. Sans ça, aucun email de validation ne part. |
-| **AWS Notifications** « Subscription Confirmation » | Cliquer sur « Confirm subscription » pour recevoir les alarmes. |
-| **Votre accès à Gardien** (Cognito) | Garder le mot de passe provisoire pour la première connexion. |
+## 5. kubectl vers EKS
 
-Tant que votre compte SES est en « sandbox », l'expéditeur **et** le destinataire doivent être vérifiés. C'est suffisant pour le projet.
+```powershell
+aws eks update-kubeconfig --name gardien-eks --region us-east-1
+kubectl get nodes                    # 2 nœuds Ready
+```
 
-## 6. Envoyer le code sur GitHub et déployer
+## 6. Jenkins
 
-1. Créez un dépôt GitHub **privé** (le projet fait partie de votre PFE) et poussez le code :
+1. Ouvrir l'adresse de la sortie `jenkins.adresse` (attendre 5 min après l'apply : l'image se construit).
+2. Mot de passe initial : commande `jenkins.mot_de_passe` (clé `labsuser.pem` téléchargée depuis *AWS Details*).
+3. **Install suggested plugins**, créer le compte.
+4. **Manage Jenkins → Credentials** : ajouter un *Username with password* (votre login GitHub + un *token* GitHub
+   en lecture seule sur le dépôt privé).
+5. **New Item** `gardien` → Pipeline → *Pipeline script from SCM* → Git →
+   `https://github.com/nouha-bouti/gardien.git` + ces identifiants → Script Path `Jenkinsfile`.
+6. **Build Now** une première fois (Jenkins découvre alors les paramètres du Jenkinsfile ; ce build n°1 est en `local`).
+   Puis **Build with Parameters** → `CIBLE = aws`. Ce build (n°2) pousse les images `:2` dans ECR,
+   puis s'arrête proprement (« premier déploiement : voir DEPLOIEMENT.md »).
+
+## 7. Premier déploiement Kubernetes (une fois)
+
+Dans `k8s/overlays/aws/kustomization.yaml` : remplacer `COMPTE` (3 fois) par la sortie `compte`,
+et `newTag: "1"` (2 fois) par le **numéro du build Jenkins** qui a poussé les images (ex. `"2"`).
+
+```powershell
+kubectl apply -f k8s/base/namespace.yaml
+kubectl create secret generic gardien-secrets -n gardien --from-env-file=.env
+$mdp = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
+kubectl create secret generic gardien-db -n gardien --from-literal=POSTGRES_PASSWORD=$mdp
+kubectl apply -k k8s/overlays/aws
+kubectl get pods -n gardien -w                       # tout Running / Ready
+kubectl get svc web -n gardien                       # EXTERNAL-IP = adresse du Load Balancer
+```
+
+Puis :
+
+1. Mettre l'adresse dans `k8s/overlays/aws/kustomization.yaml` (`ADRESSE-DU-LB`) et `kubectl apply -k k8s/overlays/aws`.
+2. Mettre la même adresse dans `terraform.tfvars` (`adresse_lb = "..."`) et relancer
+   `terraform -chdir=infra/terraform/aws apply` : les Lambda connaissent maintenant l'API.
+3. `git commit` + `git push` de l'overlay (le n° de compte n'est pas un secret).
+
+À partir de là, chaque **Build with Parameters → aws** : tests → images → Trivy → ECR → `kubectl set image`
+→ attente du rolling update → **retour arrière automatique** si un pod ne démarre pas → test de `/api/sante`.
+
+## 8. Monitoring sur EKS
+
+```powershell
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+kubectl create namespace monitoring
+$g = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 16 | ForEach-Object { [char]$_ })
+kubectl create secret generic grafana-admin -n monitoring --from-literal=admin-user=admin --from-literal=admin-password=$g
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait
+kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/prometheusrule.yaml
+kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
+```
+
+Grafana reste privé (port-forward) : rien de plus n'est ouvert sur Internet.
+
+## 9. Tester sur AWS
+
+| Test | Commande | Attendu |
+| --- | --- | --- |
+| Application | `http://<LB>` | Tableau de bord, mission, QR code |
+| Audit | `aws dynamodb scan --table-name gardien-audit --max-items 5` | Décisions |
+| Chaîne d'incident | `aws sns publish --topic-arn <sortie services.alertes> --message "CPU 92 %"` | — |
+| Incident | `aws dynamodb scan --table-name gardien-incidents` | Une ligne + rapport dans `s3://gardien-rapports-<compte>` |
+| Vraie alarme | `.\scripts\test-charge.ps1` 10 min | Alarme `gardien-cpu-noeuds-eleve` → incident |
+| HPA | `kubectl get hpa -n gardien -w` | 2 → 5 copies de l'api |
+
+## 10. Tout supprimer (obligatoire en fin de session)
 
 ```bash
-git init && git add . && git commit -m "Gardien v6 : architecture AWS"
-git branch -M main
-git remote add origin https://github.com/VOTRE-COMPTE/gardien.git
-git push -u origin main
+bash scripts/cleanup.sh          # Git Bash : namespaces k8s (Load Balancer, disques) puis terraform destroy
+bash scripts/cleanup.sh --tout   # à la toute fin du projet : aussi le bucket d'état
 ```
 
-2. Vérifiez que `github_repo` dans `terraform.tfvars` est exactement `VOTRE-COMPTE/gardien`. Si vous l'avez changé, relancez `terraform apply`.
-
-3. Dans GitHub : **Settings → Secrets and variables → Actions → onglet Variables**. Créez chaque variable affichée par :
-
-```bash
-terraform output variables_github
-```
-
-(`AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY`, `SITE_BUCKET`, `CF_DISTRIBUTION`, `INSTANCE_ID`, `SITE_URL`, `PROJET`). Ce ne sont pas des secrets : GitHub se connecte à AWS par OIDC, sans aucune clé.
-
-4. Onglet **Actions** → « Tests et déploiement » → **Run workflow**. En 5 minutes environ :
-   tests → image Docker dans ECR → pages dans S3 → Lambda → redémarrage des conteneurs sur l'EC2 → vérification que le site répond.
-
-Ensuite, chaque `git push` sur `main` redéploie automatiquement.
-
-### Sans GitHub Actions (déploiement à la main)
-
-Il faut Docker sur votre PC :
-
-```bash
-ECR=$(terraform -chdir=infra/terraform output -json variables_github | python -c "import sys,json;print(json.load(sys.stdin)['ECR_REPOSITORY'])")
-aws ecr get-login-password | docker login --username AWS --password-stdin ${ECR%%/*}
-docker build -t $ECR:latest backend && docker push $ECR:latest
-aws ssm send-command --instance-ids ID_DE_L_INSTANCE --document-name AWS-RunShellScript \
-  --parameters 'commands=["/opt/gardien/deployer.sh"]'
-```
-
-## 7. Tester
-
-1. Ouvrez l'adresse `site` donnée par Terraform (https://xxxx.cloudfront.net).
-2. Connectez-vous avec votre email et le mot de passe provisoire, puis choisissez votre mot de passe.
-3. Cliquez sur « Gros montant » : l'agent travaille, la page rouge s'affiche, l'email avec le QR code arrive.
-4. Scannez le QR code avec le téléphone, puis Accepter : l'onglet « Historique des validations » montre la décision.
-5. Onglet « Catalogue » → « Importer un catalogue CSV » : le fichier part dans S3, la Lambda l'importe, le résultat apparaît dans le journal.
-
-## 8. Surveiller
-
-- **Tableau de bord CloudWatch** : `terraform output tableau_de_bord_cloudwatch` (décisions du gardien, files SQS, CPU, Lambda, CloudFront).
-- **Logs** : CloudWatch → Log groups → `/gardien/api`, `/gardien/worker`, `/aws/lambda/gardien-*`.
-- **Terminal sur le serveur**, sans SSH ni port ouvert :
-
-```bash
-aws ssm start-session --target ID_DE_L_INSTANCE
-sudo docker compose -f /opt/gardien/docker-compose.yml ps
-sudo docker compose -f /opt/gardien/docker-compose.yml logs -f worker
-```
-
-(Il faut le [plugin Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) sur votre PC.)
-
-## 9. Économiser le budget
-
-**Éteindre** quand vous ne travaillez pas :
-
-```bash
-aws ec2 stop-instances --instance-ids ID_DE_L_INSTANCE
-aws rds stop-db-instance --db-instance-identifier gardien-db
-```
-
-**Rallumer** (la base d'abord, attendre environ 5 minutes, puis le serveur) :
-
-```bash
-aws rds start-db-instance --db-instance-identifier gardien-db
-aws rds wait db-instance-available --db-instance-identifier gardien-db
-aws ec2 start-instances --instance-ids ID_DE_L_INSTANCE
-```
-
-Une base RDS arrêtée redémarre toute seule après 7 jours : pensez à la rearrêter.
-
-**Tout supprimer** à la fin du projet (plus aucune facture) :
-
-```bash
-cd infra/terraform && terraform destroy
-```
-
-Et tout recréer avant la soutenance avec `terraform apply` (puis relancer le workflow GitHub).
-
-## 10. Dépannage
-
-| Problème | Solution |
-| --- | --- |
-| Le site affiche `502` ou `504` | Les conteneurs ne tournent pas encore : lancez le workflow GitHub (étape 6). |
-| « Accès direct interdit » | Vous appelez l'EC2 sans passer par CloudFront : utilisez l'adresse cloudfront.net. |
-| « … n'est rattaché à aucun magasin » | Ajoutez l'email dans `utilisateurs` de `terraform.tfvars`, puis `terraform apply` et relancez le workflow. |
-| L'email de validation n'arrive pas | Vérifiez les deux adresses dans SES (étape 5) et les spams. Le statut de l'email s'affiche sur la page rouge. |
-| `Erreur de l'agent` dans le journal | Clé Gemini absente ou invalide : corrigez `gemini_api_key`, `terraform apply`, puis redémarrez (`/opt/gardien/deployer.sh`). Ou mettez `mock = true`. |
-| Le workflow échoue à « Connexion à AWS » | `github_repo` doit correspondre exactement au dépôt, et le push doit être sur `main`. |
-| `terraform apply` échoue sur un fichier `.zip` | Lancez `python lambdas/build.py` avant. |
-
-## Compte AWS Academy (Learner Lab)
-
-Si votre professeure vous a donné un compte **AWS Academy Learner Lab** (crédit de 50 $), certaines choses sont limitées : il est interdit de créer des rôles IAM, et la session expire toutes les 4 heures. Dans `terraform.tfvars` :
-
-```hcl
-region                   = "us-east-1"
-role_existant            = "LabRole"
-profil_instance_existant = "LabInstanceProfile"
-creer_budget             = false
-github_repo              = ""
-```
-
-- GitHub Actions utilise alors des clés temporaires : copiez `aws_access_key_id`, `aws_secret_access_key` et `aws_session_token` (bouton « AWS Details » du lab) dans les **secrets** GitHub `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` et `AWS_SESSION_TOKEN`, et laissez la variable `AWS_ROLE_ARN` vide. Ces clés changent à chaque session.
-- Si Amazon SES n'est pas autorisé dans le lab, mettez `email_mode = "smtp"` et `email_mot_de_passe` (mot de passe d'application Gmail) : les Lambda enverront par Gmail.
-- La liste des services autorisés dépend de votre classe : consultez la page « Readme » du lab avant `terraform apply`, et demandez à votre professeure en cas de doute.
+Le script vérifie à la fin qu'il ne reste ni cluster, ni EC2, ni disque, ni Load Balancer.
 
 ## Sécurité : à retenir
 
-- Aucun secret dans Git : `.env`, `terraform.tfvars` et `terraform.tfstate` sont ignorés.
-- Les secrets de production sont dans Secrets Manager, lus par les services grâce à leur rôle IAM.
-- La base n'est pas joignable depuis Internet ; l'EC2 n'accepte que CloudFront ; il n'y a pas de port SSH.
-- Le lien du QR code contient un jeton secret à usage unique.
-- **Le mot de passe d'application Gmail utilisé pendant le hackathon a circulé en clair : révoquez-le** sur https://myaccount.google.com/apppasswords et créez-en un nouveau si vous utilisez `email_mode = "smtp"`.
+- Aucune clé AWS dans Git, dans Jenkins ou dans le cluster : tout passe par **LabRole**.
+- `.env`, `terraform.tfvars`, `backend.hcl` et les `*.tfstate` sont ignorés par Git.
+- Les secrets Kubernetes sont créés depuis `.env` ou tirés au hasard, jamais écrits dans un YAML.
+- Jenkins n'a que les droits « mettre à jour les images » dans le namespace `gardien` (`jenkins-rbac.yaml`).
+- Jenkins et SSH limités à votre IP (`acces_jenkins`). Grafana et Prometheus ne sont pas exposés.
+- ECR : versions immuables et scan à l'envoi ; Trivy bloque le pipeline si faille critique corrigeable.

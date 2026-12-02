@@ -1,0 +1,22 @@
+# Le « sommaire » de Gardien pour Kubernetes : commun à Minikube et à EKS.
+# Ne pas l'appliquer seul : passer par un overlay.
+#   kubectl apply -k k8s/overlays/local     (Minikube)
+#   kubectl apply -k k8s/overlays/aws       (Amazon EKS)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gardien
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: gardien
+    includeSelectors: false   # l'étiquette est ajoutée partout, sans toucher aux sélecteurs
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - api.yaml
+  - worker.yaml
+  - web.yaml
+  - hpa.yaml

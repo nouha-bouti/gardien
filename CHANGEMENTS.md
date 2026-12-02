@@ -1,4 +1,4 @@
-# Gardien v7 : ce qui change pour le mini-projet DevOps (ShopOps)
+# Gardien (version finale) : ce qui change pour le mini-projet DevOps (ShopOps)
 
 La version 6 tournait sur une machine EC2 avec Docker Compose, derrière CloudFront.
 Le mini-projet demande autre chose : **Kubernetes (Amazon EKS)**, **Jenkins**, **Prometheus et Grafana**,
@@ -17,7 +17,7 @@ sans rien perdre. Les changements de l'étape 1 sont ciblés.
 | 3 | Journal d'audit dans DynamoDB + route `/api/audit` | `backend/audit.py`, `api.py`, `worker.py` | Critère 5 : « table DynamoDB connectée à l'app » |
 | 4 | Lambda `incident` : SNS → DynamoDB `gardien-incidents` + rapport JSON dans S3 | `lambdas/incident/handler.py`, `build.py` | Critère 5 et étape 6 : remédiation serverless |
 | 5 | LocalStack dans `docker-compose.yml` + script qui crée tables, bucket, topic et Lambda | `docker-compose.yml`, `local/localstack/init.sh` | Tester toute la partie AWS sur le PC, à 0 $ |
-| 6 | `/api/metrics` bloquée depuis l'extérieur par nginx | `local/nginx.conf` | Critère 6 : ports et accès restreints |
+| 6 | `/api/metrics` bloquée depuis l'extérieur par nginx | `frontend/nginx.conf` | Critère 6 : ports et accès restreints |
 | 7 | Région par défaut `us-east-1` | `auth.py`, `docker-compose.yml`, tests | Le Learner Lab n'autorise que cette région |
 | 8 | Arrêt propre et métriques démarrées avant la base | `worker.py` | Rolling update et HPA : Kubernetes envoie SIGTERM avant d'arrêter un pod |
 | 9 | `.gitattributes` (fins de ligne LF pour les `.sh`) | `.gitattributes` | Sous Windows, Git convertit en CRLF et le script casse dans le conteneur Linux |
@@ -111,20 +111,100 @@ python -m pytest backend/tests -q
 python -m pytest lambdas/tests -q
 ```
 
-## 3. Ce qui changera aux étapes suivantes (infrastructure)
+## 3. Étape Kubernetes (Minikube)
 
-| Version 6 | Version 7 (mini-projet) | Pourquoi |
+Nouveaux fichiers :
+
+| Fichier | Rôle |
+| --- | --- |
+| `frontend/Dockerfile` | Image `gardien-web` : nginx + pages + `nginx.conf` (déplacé depuis `local/`). docker compose construit la même image. |
+| `k8s/base/` (8 fichiers) | Namespace, ConfigMap, PostgreSQL (StatefulSet + disque), api, worker, web (LoadBalancer), HPA |
+| `k8s/overlays/local/` | Minikube : images locales, ElasticMQ dans le cluster, LocalStack sur le PC, 1 copie par pod, HPA 1 à 3 |
+| `k8s/overlays/aws/` | EKS : images ECR, vrais SQS et DynamoDB, disques EBS gp3 (à compléter à l'étape Terraform) |
+| `k8s/monitoring/` | Réglages Helm de Prometheus + Grafana, ServiceMonitor (api, worker), 3 règles d'alerte |
+| `scripts/deployer-local.ps1` | Construit les images, les charge dans Minikube, crée les secrets depuis `.env`, déploie, attend les pods |
+| `scripts/test-charge.ps1` | Envoie du trafic à l'api pour montrer le HPA |
+
+Les secrets ne sont jamais dans Git : `gardien-secrets` est créé depuis `.env`, `gardien-db` (mot de passe
+PostgreSQL) et `grafana-admin` sont tirés au hasard par le script.
+
+```powershell
+docker compose down                       # libérer la RAM et le port 8080
+minikube start --driver=docker
+.\scripts\deployer-local.ps1              # ou -Monitoring pour Prometheus + Grafana (Minikube à 6 Go)
+kubectl port-forward -n gardien svc/web 8080:80   # dans un 2e terminal, puis http://localhost:8080
+```
+
+## 4. Étape Jenkins (CI/CD)
+
+| Fichier | Rôle |
+| --- | --- |
+| `Jenkinsfile` | Pipeline avec un paramètre **CIBLE** : `local` ou `aws` |
+| `ci/Dockerfile.tests` | Image qui lance les 36 tests (backend + Lambda) : Jenkins n'a besoin que de Docker |
+| `ci/jenkins/Dockerfile` | **Une seule** image Jenkins (client Docker, AWS CLI, kubectl, plugins), utilisée sur le PC ET sur l'EC2 |
+| `ci/jenkins/docker-compose.yml` | Jenkins local sur http://localhost:8090, lit le dépôt monté en `file:///depot` |
+| `.dockerignore` | `.env`, `.git`, caches : jamais envoyés dans une image |
+
+Étapes du pipeline :
+
+| Étape | local | aws | Détail |
+| --- | --- | --- | --- |
+| Code | ✓ | ✓ | Affiche le commit construit |
+| Tests | ✓ | ✓ | PostgreSQL jetable sur un réseau Docker privé, rapports JUnit dans Jenkins |
+| Construction des images | ✓ | ✓ | `gardien-backend:<n° build>` et `gardien-web:<n° build>` (+ tag `local` pour Minikube) |
+| Scan Trivy | ✓ | ✓ | Rapport HIGH + CRITICAL ; **arrêt si faille CRITIQUE corrigeable** |
+| Envoi dans ECR | — | ✓ | Connexion par LabRole (aucune clé) |
+| Déploiement sur EKS | — | ✓ | `kubectl set image` + `rollout status` ; **`rollout undo` automatique** en cas d'échec |
+| Vérification | — | ✓ | `curl http://<LB>/api/sante` |
+
+Les Dockerfile font maintenant `apt-get upgrade` / `apk upgrade` (nginx passe en `stable-alpine`) :
+moins de failles connues, donc moins de builds bloqués par Trivy.
+
+## 5. Étape Terraform
+
+L'ancien Terraform (EC2 + RDS + CloudFront + Cognito + GitHub Actions) est **supprimé**. Nouvelle organisation :
+
+| Dossier | Rôle | Où on le teste |
+| --- | --- | --- |
+| `infra/terraform/etat/` | Étape 0 : bucket S3 versionné (état) + table DynamoDB (verrou) + budget facultatif | AWS (une fois) |
+| `infra/terraform/modules/services/` | SQS + DLQ, DynamoDB audit et incidents, S3 fichiers et rapports, **5 Lambda**, EventBridge, SNS, alarmes | **LocalStack** et AWS |
+| `infra/terraform/local/` | Appelle le module avec les adresses de LocalStack (noms `gardien-tf-*`) | **LocalStack** |
+| `infra/terraform/aws/` | VPC (2 sous-réseaux publics, sans NAT), **EKS 1.36** + 2 nœuds t3.medium, modules EKS (ebs-csi, metrics-server…), **ECR**, **EC2 Jenkins**, alarme CPU des nœuds, et le module services | AWS |
+
+Choix importants :
+
+- **LabRole partout** (cluster, nœuds, Lambda) et **LabInstanceProfile** pour Jenkins : zéro clé AWS.
+- Nœuds avec **IMDSv2 à 2 sauts** : les pods api et worker reçoivent les droits de LabRole (SQS, DynamoDB, S3) sans clé.
+- **`upgrade_policy = STANDARD`** : jamais de support étendu EKS (0,60 $/h au lieu de 0,10 $/h).
+- Lambda : `INTERNE_TOKEN` en variable d'environnement (plus de Secrets Manager) ; SES remplacé par `console`/`smtp`.
+- Jenkins et les nœuds partagent LabRole : EKS voit Jenkins comme un « nœud ». `k8s/overlays/aws/jenkins-rbac.yaml`
+  lui donne **seulement** le droit de changer les images dans le namespace `gardien`.
+- L'adresse du Load Balancer n'existe qu'après le déploiement Kubernetes : 2ᵉ `terraform apply` avec `adresse_lb`.
+
+## 6. Scripts
+
+| Script | Rôle |
+| --- | --- |
+| `scripts/tester-local.ps1` | Test de bout en bout : sondes, mission complète, audit DynamoDB, chaîne d'incident (`-AvecIncident`) |
+| `scripts/terraform-local.ps1` | Build des Lambda, `terraform fmt/validate/apply` sur LocalStack, test de l'alerte ; `-Detruire` |
+| `scripts/deployer-local.ps1` | `-SansBuild` reprend maintenant les images construites par Jenkins, et les charge toujours dans Minikube |
+| `scripts/nettoyer-local.ps1` | Arrête compose, Jenkins, Minikube ; `-Tout` supprime aussi les volumes |
+| `scripts/cleanup.sh` | AWS : supprime d'abord ce que Kubernetes a créé (Load Balancer, disques EBS), puis `terraform destroy`, puis vérifie qu'il ne reste rien de payant |
+
+Guides : **[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (tout en local, phases A à G) et **[DEPLOIEMENT.md](DEPLOIEMENT.md)** (AWS).
+
+## 7. De la version 6 à la version finale
+
+| Version 6 | Version finale | Pourquoi |
 | --- | --- | --- |
 | EC2 + Docker Compose | Pods dans **Amazon EKS** (Minikube en local) | Exigé par l'énoncé |
 | RDS PostgreSQL | PostgreSQL **dans un pod**, disque EBS gp3 | Énoncé : bases en pods pour économiser RDS |
 | S3 + CloudFront pour les pages | Pod **nginx** + Service **LoadBalancer** | Énoncé : Service LoadBalancer sur le front |
-| GitHub Actions | **Jenkins** sur EC2 (Jenkinsfile) | Exigé par l'énoncé |
+| GitHub Actions | **Jenkins** (même image sur le PC et sur EC2) | Exigé par l'énoncé |
 | Secrets Manager | **Secret Kubernetes**, créé depuis `.env` (jamais dans Git) | Plus simple dans le cluster, zéro clé dans Git |
 | Cognito | Mode `dev` par défaut (Cognito reste possible) | Non demandé ; souvent restreint dans le Learner Lab |
 | Rôles IAM créés par Terraform | **LabRole** partout | Le Learner Lab interdit de créer des rôles |
-| Métriques tirées des logs CloudWatch | **Prometheus + Grafana**, et alarme CloudWatch sur le CPU des nœuds | Critère 4 + comparaison CloudWatch |
-| SQS, 4 Lambda, EventBridge, S3 fichiers | **Gardés** | Fonctionnent avec LabRole et coûtent presque rien |
+| Métriques tirées des logs CloudWatch | **Prometheus + Grafana**, et alarmes CloudWatch (CPU des nœuds, DLQ, Lambda) | Critère 4 + comparaison CloudWatch |
+| État Terraform sur le PC | **S3 + verrou DynamoDB** | Travail à deux (binôme) sans écraser l'état |
+| SQS, 4 Lambda, EventBridge, S3 fichiers | **Gardés** + Lambda **incident** | Fonctionnent avec LabRole et coûtent presque rien |
 | SES | `EMAIL_MODE=console` ou `smtp` | SES est souvent indisponible dans le Learner Lab |
-
-Le dossier `infra/terraform` et `.github/workflows` de la version 6 sont encore là : ils seront
-remplacés aux étapes Terraform et Jenkins.

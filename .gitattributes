@@ -3,3 +3,7 @@
 *.sh   text eol=lf
 *.tftpl text eol=lf
 Jenkinsfile text eol=lf
+# Fichiers lus par des outils Linux (Docker, Jenkins) : LF aussi
+Dockerfile* text eol=lf
+ci/jenkins/plugins.txt text eol=lf
+*.tf text eol=lf

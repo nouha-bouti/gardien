@@ -1,0 +1,17 @@
+# Image utilisée par Jenkins pour lancer TOUS les tests (backend + Lambda),
+# sans rien installer sur la machine Jenkins à part Docker.
+#   docker build -f ci/Dockerfile.tests -t gardien-tests .
+#   docker run --rm -e TEST_DATABASE_URL=... gardien-tests
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /depot
+
+COPY backend/requirements.txt backend/requirements-dev.txt backend/
+RUN pip install --no-cache-dir -r backend/requirements-dev.txt
+
+COPY backend backend
+COPY lambdas lambdas
+
+# Rapports JUnit dans /depot/rapports (récupérés par Jenkins avec docker cp)
+CMD ["sh", "-c", "mkdir -p rapports && python -m pytest backend/tests -q --junitxml=rapports/backend.xml && python -m pytest lambdas/tests -q --junitxml=rapports/lambdas.xml"]

@@ -1,0 +1,45 @@
+# Gardien sur AMAZON EKS. À compléter avec la sortie « a_remplacer_dans_overlay_aws » de Terraform :
+#   COMPTE         -> numéro du compte AWS (3 endroits : 2 images + CATALOGUE_BUCKET)
+#   newTag "1"     -> numéro du build Jenkins qui a poussé les images dans ECR (1er déploiement)
+#   ADRESSE-DU-LB  -> adresse du Load Balancer (kubectl get svc web -n gardien), après le 1er déploiement
+#   kubectl apply -k k8s/overlays/aws
+# Ensuite, Jenkins change seulement le numéro de version des images (kubectl set image).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gardien   # aussi pour les fichiers propres à cet overlay
+
+resources:
+  - ../../base
+  - storageclass-gp3.yaml
+  - jenkins-rbac.yaml
+
+images:
+  - name: gardien-backend
+    newName: COMPTE.dkr.ecr.us-east-1.amazonaws.com/gardien-backend
+    newTag: "1"
+  - name: gardien-web
+    newName: COMPTE.dkr.ecr.us-east-1.amazonaws.com/gardien-web
+    newTag: "1"
+
+patches:
+  # Les pods utilisent les vrais SQS et DynamoDB : SQS_ENDPOINT et DYNAMODB_ENDPOINT restent vides.
+  # Les droits AWS viennent de LabRole, porté par les nœuds : aucune clé dans le cluster.
+  - target:
+      kind: ConfigMap
+      name: gardien-config
+    patch: |-
+      - op: replace
+        path: /data/PUBLIC_URL
+        value: http://ADRESSE-DU-LB
+      - op: add
+        path: /data/CATALOGUE_BUCKET
+        value: gardien-fichiers-COMPTE
+  # Disque de la base : volume EBS gp3
+  - target:
+      kind: StatefulSet
+      name: postgres
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: gp3

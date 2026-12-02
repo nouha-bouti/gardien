@@ -1,0 +1,30 @@
+# Jenkins local (à côté de l'application, sans la gêner) :
+#   docker compose -f ci/jenkins/docker-compose.yml up -d --build
+#   puis ouvrir http://localhost:8090
+#
+# - Jenkins parle au Docker de Docker Desktop (docker.sock) : les images qu'il construit
+#   (gardien-backend:local, gardien-web:local) sont donc visibles sur votre PC,
+#   prêtes pour  .\scripts\deployer-local.ps1 -SansBuild
+# - Votre dossier du projet est monté en lecture seule dans /depot : le job peut
+#   utiliser l'URL Git  file:///depot  (pas besoin de jeton GitHub). Jenkins lit les COMMITS,
+#   pas les fichiers modifiés non commités.
+# - Lancé en root uniquement pour accéder à docker.sock : c'est un Jenkins de TEST sur le PC.
+name: gardien-jenkins
+
+services:
+  jenkins:
+    build: .
+    container_name: gardien-jenkins
+    user: root
+    restart: unless-stopped
+    ports:
+      - "8090:8080"
+    environment:
+      JAVA_OPTS: "-Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../..:/depot:ro
+
+volumes:
+  jenkins_home:

@@ -1,0 +1,6 @@
+# Copiez en backend.hcl avec la sortie « backend_hcl » de infra/terraform/etat
+bucket         = "gardien-tfstate-COMPTE"
+key            = "gardien/aws.tfstate"
+region         = "us-east-1"
+dynamodb_table = "gardien-tf-verrous"
+encrypt        = true

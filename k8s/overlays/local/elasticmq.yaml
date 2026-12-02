@@ -1,0 +1,87 @@
+# La file SQS LOCALE (ElasticMQ), seulement dans Minikube. Sur AWS : le vrai Amazon SQS.
+# Mêmes files que local/elasticmq.conf de docker compose.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elasticmq-config
+data:
+  elasticmq.conf: |
+    include classpath("application.conf")
+
+    node-address {
+      protocol = http
+      host = elasticmq
+      port = 9324
+      context-path = ""
+    }
+
+    rest-sqs {
+      enabled = true
+      bind-port = 9324
+      bind-hostname = "0.0.0.0"
+      sqs-limits = strict
+    }
+
+    queues {
+      gardien-missions-dlq {}
+      gardien-missions {
+        defaultVisibilityTimeout = 300 seconds
+        deadLettersQueue { name = "gardien-missions-dlq", maxReceiveCount = 3 }
+      }
+      gardien-notifications-dlq {}
+      gardien-notifications {
+        defaultVisibilityTimeout = 60 seconds
+        deadLettersQueue { name = "gardien-notifications-dlq", maxReceiveCount = 3 }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticmq
+  labels:
+    app: elasticmq
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: elasticmq
+  template:
+    metadata:
+      labels:
+        app: elasticmq
+    spec:
+      containers:
+        - name: elasticmq
+          image: softwaremill/elasticmq-native:1.6.16
+          ports:
+            - name: sqs
+              containerPort: 9324
+          volumeMounts:
+            - name: config
+              mountPath: /opt/elasticmq.conf
+              subPath: elasticmq.conf
+          readinessProbe:
+            tcpSocket: { port: sqs }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 300m, memory: 128Mi }
+      volumes:
+        - name: config
+          configMap:
+            name: elasticmq-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticmq
+  labels:
+    app: elasticmq
+spec:
+  selector:
+    app: elasticmq
+  ports:
+    - name: sqs
+      port: 9324
+      targetPort: sqs

@@ -1,0 +1,20 @@
+# Copiez ce fichier en terraform.tfvars (ignoré par Git : il contient des secrets).
+
+# Votre adresse IP publique + /32 (curl ifconfig.me) : seul votre PC ouvre Jenkins
+acces_jenkins = "0.0.0.0/0"
+
+# Même valeur que INTERNE_TOKEN dans votre .env
+interne_token = "changez-moi-par-une-longue-valeur"
+
+# console = les emails de validation sont écrits dans les logs CloudWatch de la Lambda
+# smtp    = vrais emails par Gmail (mot de passe d'application)
+email_mode         = "console"
+email_expediteur   = ""
+email_mot_de_passe = ""
+
+# Reçoit aussi les alertes (confirmer l'abonnement dans l'email). Vide = non.
+email_alertes = ""
+
+# À remplir APRÈS le premier déploiement Kubernetes :
+#   kubectl get svc web -n gardien -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+adresse_lb = ""

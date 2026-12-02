@@ -1,0 +1,67 @@
+# Le worker : lit la file SQS, fait travailler l'agent (Gemma) et le gardien.
+# Même image que l'api, autre commande. Pas de Service public : seulement ses métriques.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      terminationGracePeriodSeconds: 120   # laisser finir la mission en cours avant l'arrêt
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: worker
+      containers:
+        - name: worker
+          image: gardien-backend
+          command: ["python", "worker.py"]
+          ports:
+            - name: metrics
+              containerPort: 9100
+          envFrom:
+            - secretRef:
+                name: gardien-secrets
+            - configMapRef:
+                name: gardien-config
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gardien-db
+                  key: POSTGRES_PASSWORD
+          livenessProbe:                  # le port 9100 s'ouvre avant l'attente de la base
+            httpGet: { path: /metrics, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-metrics
+  labels:
+    app: worker
+spec:
+  type: ClusterIP
+  selector:
+    app: worker
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics

@@ -1,0 +1,66 @@
+# Réglages du chart Helm « kube-prometheus-stack » (Prometheus + Grafana + alertes).
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f k8s/monitoring/values.yaml
+# Sur EKS, ajouter les disques gp3 :
+#   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.storageClassName=gp3
+#   --set grafana.persistence.storageClassName=gp3
+# Le mot de passe de Grafana est dans le Secret « grafana-admin » (créé par le script), jamais ici.
+
+prometheus:
+  prometheusSpec:
+    retention: 2d                         # 2 jours d'historique suffisent pour le projet
+    scrapeInterval: 15s
+    # Lire TOUS les ServiceMonitor et PrometheusRule du cluster (dont ceux du namespace gardien)
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+      limits: { memory: 1Gi }
+    storageSpec:                          # disque persistant (critère 4)
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
+
+grafana:
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:                            # les tableaux de bord survivent au redémarrage
+    enabled: true
+    size: 2Gi
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 64Mi }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 192Mi }
+
+kube-state-metrics:                       # état des pods (ex. CrashLoopBackOff)
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 96Mi }
+
+prometheus-node-exporter:                 # CPU, RAM, disque de chaque nœud
+  resources:
+    requests: { cpu: 10m, memory: 24Mi }
+    limits: { memory: 64Mi }
+
+# Composants du plan de contrôle : invisibles sur Minikube et sur EKS (géré par AWS).
+# Les désactiver évite des alertes « cible injoignable » sans intérêt.
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }

@@ -32,7 +32,7 @@ def secret(cle, defaut=""):
 
 
 def appel_api(methode, chemin, corps=None, delai=20):
-    """Appelle une route interne de l'API (à travers CloudFront sur AWS)."""
+    """Appelle une route interne de l'API (à travers le Load Balancer sur AWS)."""
     donnees = None if corps is None else json.dumps(corps).encode()
     requete = urllib.request.Request(
         API_URL + chemin, data=donnees, method=methode,

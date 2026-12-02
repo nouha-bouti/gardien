@@ -28,3 +28,8 @@ ngrok.exe
 # Éditeurs
 .idea/
 .vscode/
+
+# Configuration du backend Terraform (propre à votre compte)
+infra/terraform/aws/backend.hcl
+# Rapports de tests récupérés par Jenkins
+rapports/

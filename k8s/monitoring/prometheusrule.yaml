@@ -1,0 +1,46 @@
+# Les règles d'alerte de Gardien, évaluées par Prometheus.
+#   kubectl apply -f k8s/monitoring/prometheusrule.yaml
+# Tester l'alerte demandée par l'énoncé (un pod qui plante en boucle) :
+#   kubectl run test-crash -n gardien --image=busybox --restart=Always -- sh -c "exit 1"
+#   ... attendre ~5 min, voir l'alerte dans Prometheus (Alerts) puis :
+#   kubectl delete pod test-crash -n gardien
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gardien
+  namespace: gardien
+  labels:
+    app.kubernetes.io/part-of: gardien
+spec:
+  groups:
+    - name: gardien
+      rules:
+        # 1. Exigée par l'énoncé : un pod redémarre en boucle
+        - alert: GardienPodEnCrashLoop
+          expr: max by (pod, container) (kube_pod_container_status_waiting_reason{namespace="gardien", reason="CrashLoopBackOff"}) >= 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Le pod {{ $labels.pod }} redémarre en boucle"
+            description: "Le conteneur {{ $labels.container }} plante au démarrage. Voir : kubectl logs -n gardien {{ $labels.pod }} --previous"
+
+        # 2. Bonus : le worker ne fait plus tourner sa boucle (bloqué ou arrêté)
+        - alert: GardienWorkerBloque
+          expr: time() - max(gardien_worker_dernier_tour_timestamp) > 300
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Le worker n'a pas lu la file depuis plus de 5 minutes"
+            description: "Plus aucune mission n'est traitée. Voir : kubectl logs -n gardien deploy/worker"
+
+        # 3. Bonus : l'agent propose beaucoup d'actions interdites
+        - alert: GardienTropDeBlocages
+          expr: sum(increase(gardien_decisions_total{decision="bloque"}[1h])) > 5
+          for: 1m
+          labels:
+            severity: info
+          annotations:
+            summary: "Plus de 5 actions bloquées en une heure"
+            description: "L'agent IA se comporte peut-être mal : vérifier ses missions dans le journal."

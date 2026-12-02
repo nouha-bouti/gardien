@@ -1,0 +1,34 @@
+# Dit à Prometheus où lire les métriques de Gardien (toutes les 15 s).
+#   kubectl apply -f k8s/monitoring/servicemonitor.yaml
+# (après l'installation de Prometheus par Helm, qui fournit le type ServiceMonitor)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gardien-api
+  namespace: gardien
+  labels:
+    app.kubernetes.io/part-of: gardien
+spec:
+  selector:
+    matchLabels:
+      app: api
+  endpoints:
+    - port: http               # nom du port du Service api (8000)
+      path: /api/metrics
+      interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gardien-worker
+  namespace: gardien
+  labels:
+    app.kubernetes.io/part-of: gardien
+spec:
+  selector:
+    matchLabels:
+      app: worker
+  endpoints:
+    - port: metrics            # nom du port du Service worker-metrics (9100)
+      path: /metrics
+      interval: 15s

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Premier démarrage de l'EC2 Jenkins (Amazon Linux 2023). Journal : /var/log/cloud-init-output.log
+set -euxo pipefail
+
+dnf install -y docker git
+systemctl enable --now docker
+
+mkdir -p /opt/jenkins
+cat > /opt/jenkins/Dockerfile <<'FIN_DOCKERFILE'
+${dockerfile}
+FIN_DOCKERFILE
+cat > /opt/jenkins/plugins.txt <<'FIN_PLUGINS'
+${plugins}
+FIN_PLUGINS
+
+docker build -t gardien-jenkins /opt/jenkins
+docker run -d --name jenkins --restart unless-stopped -u root \
+  -p 8080:8080 \
+  -e AWS_DEFAULT_REGION=${region} \
+  -v jenkins_home:/var/jenkins_home \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  gardien-jenkins
+
+echo "Jenkins prêt. Cluster : ${cluster}. Mot de passe initial :"
+echo "  sudo docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword"

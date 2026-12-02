@@ -1,0 +1,14 @@
+# Contexte « . » (ci/Dockerfile.tests) : on n'envoie pas à Docker ce qui est inutile ou secret
+.git
+.env
+.env.*
+!.env.exemple
+**/__pycache__
+**/.pytest_cache
+.venv
+venv
+lambdas/build
+infra/terraform/**/.terraform
+**/*.tfstate*
+.idea
+.vscode

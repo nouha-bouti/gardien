@@ -1,0 +1,58 @@
+# Gardien sur MINIKUBE (ton PC). Utilisé par scripts/deployer-local.ps1 :
+#   kubectl apply -k k8s/overlays/local
+# Différences avec la base :
+#   - images construites sur le PC et chargées avec « minikube image load » (tag local)
+#   - file SQS = ElasticMQ dans le cluster ; DynamoDB = LocalStack qui tourne dans Docker sur le PC
+#   - 1 copie de chaque pod et HPA de 1 à 3 : ça tient sur 2 CPU
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gardien   # aussi pour les fichiers propres à cet overlay
+
+resources:
+  - ../../base
+  - elasticmq.yaml
+
+images:
+  - name: gardien-backend
+    newTag: local
+  - name: gardien-web
+    newTag: local
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: gardien-config
+    patch: |-
+      - op: replace
+        path: /data/SQS_ENDPOINT
+        value: http://elasticmq:9324
+      - op: replace
+        path: /data/DYNAMODB_ENDPOINT
+        value: http://host.minikube.internal:4566
+      - op: replace
+        path: /data/PUBLIC_URL
+        value: http://localhost:8080
+      - op: add
+        path: /data/AWS_ACCESS_KEY_ID
+        value: local
+      - op: add
+        path: /data/AWS_SECRET_ACCESS_KEY
+        value: local
+  - target:
+      kind: Deployment
+      name: "(api|worker|web)"
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3

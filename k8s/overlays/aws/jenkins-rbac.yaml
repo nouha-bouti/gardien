@@ -1,0 +1,34 @@
+# Droits de Jenkins dans le cluster (seulement le namespace gardien).
+#
+# Pourquoi le groupe « system:nodes » ? Dans le Learner Lab on ne peut pas créer de rôle IAM :
+# l'EC2 Jenkins et les nœuds EKS utilisent tous les deux LabRole. EKS reconnaît donc Jenkins
+# comme un « nœud » (groupe system:nodes). On donne à ce groupe le strict nécessaire pour
+# mettre à jour les images et suivre le déploiement, et seulement dans le namespace gardien.
+# Sur un vrai compte, on créerait un rôle IAM dédié à Jenkins avec une « access entry » EKS.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deployeur-jenkins
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployeur-jenkins
+subjects:
+  - kind: Group
+    name: system:nodes
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: deployeur-jenkins
+  apiGroup: rbac.authorization.k8s.io

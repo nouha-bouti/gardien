@@ -1,0 +1,76 @@
+# L'API FastAPI : 2 pods (le HPA peut monter à 5), un Service interne « api:8000 ».
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1            # un nouveau pod d'abord...
+      maxUnavailable: 0      # ...et jamais moins de pods prêts que prévu : zéro coupure
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      topologySpreadConstraints:   # répartir les copies sur les nœuds (haute disponibilité)
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: api
+      containers:
+        - name: api
+          image: gardien-backend          # le tag est choisi par l'overlay
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: gardien-secrets     # .env (en premier)
+            - configMapRef:
+                name: gardien-config      # réglages du cluster (gagnent en cas de doublon)
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gardien-db
+                  key: POSTGRES_PASSWORD
+          startupProbe:                   # au démarrage, l'API attend la base (jusqu'à 60 s)
+            httpGet: { path: /api/vivant, port: http }
+            periodSeconds: 5
+            failureThreshold: 30          # 150 s maximum avant de déclarer un échec
+          livenessProbe:                  # « Tu es réveillé ? » -> sinon redémarrage
+            httpGet: { path: /api/vivant, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:                 # « Ta caisse marche ? » (la base) -> sinon plus de trafic
+            httpGet: { path: /api/sante, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests: { cpu: 100m, memory: 160Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app: api
+spec:
+  type: ClusterIP
+  selector:
+    app: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

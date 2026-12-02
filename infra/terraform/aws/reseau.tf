@@ -21,9 +21,9 @@ resource "aws_subnet" "public" {
   cidr_block              = "10.30.${count.index + 1}.0/24"
   availability_zone       = var.zones[count.index]
   map_public_ip_on_launch = true
-  tags                    = {
-    Name                     = "${var.projet}-public-${count.index + 1}"
-    "kubernetes.io/role/elb" = "1"      # le Load Balancer public va ici
+  tags = {
+    Name                                     = "${var.projet}-public-${count.index + 1}"
+    "kubernetes.io/role/elb"                 = "1" # le Load Balancer public va ici
     "kubernetes.io/cluster/${local.cluster}" = "shared"
   }
 }

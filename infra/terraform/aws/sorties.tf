@@ -24,7 +24,7 @@ output "jenkins" {
 
 output "a_remplacer_dans_overlay_aws" {
   description = "Valeurs à mettre dans k8s/overlays/aws/kustomization.yaml"
-  value       = {
+  value = {
     COMPTE           = local.compte
     CATALOGUE_BUCKET = module.services.bucket_fichiers
   }

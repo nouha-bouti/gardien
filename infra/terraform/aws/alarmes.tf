@@ -12,7 +12,7 @@ resource "aws_cloudwatch_metric_alarm" "cpu_noeuds" {
   threshold           = 75
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  dimensions          = {
+  dimensions = {
     AutoScalingGroupName = aws_eks_node_group.n.resources[0].autoscaling_groups[0].name
   }
   alarm_actions = [module.services.topic_alertes]

@@ -32,7 +32,7 @@ if ($ligne) { $env:TF_VAR_interne_token = ($ligne -split '=', 2)[1].Trim() }
 
 if ($Detruire) {
     Etape "terraform destroy (LocalStack)"
-    terraform -chdir=$dossier destroy -auto-approve
+    terraform "-chdir=$dossier" destroy -auto-approve
     Verifier "terraform destroy"
     exit 0
 }
@@ -42,21 +42,21 @@ python lambdas/build.py
 Verifier "construction des .zip des Lambda"
 
 Etape "terraform init"
-terraform -chdir=$dossier init -input=false
+terraform "-chdir=$dossier" init -input=false
 Verifier "terraform init"
 
 Etape "terraform fmt + validate"
 terraform -chdir=infra/terraform fmt -recursive -check
 if ($LASTEXITCODE -ne 0) { Write-Host "  (mise en forme corrigée avec terraform fmt -recursive)" -ForegroundColor Yellow; terraform -chdir=infra/terraform fmt -recursive | Out-Null }
-terraform -chdir=$dossier validate
+terraform "-chdir=$dossier" validate
 Verifier "terraform validate"
 
 Etape "terraform plan + apply (1 à 3 minutes : LocalStack prépare les Lambda)"
-terraform -chdir=$dossier apply -auto-approve -input=false
+terraform "-chdir=$dossier" apply -auto-approve -input=false
 Verifier "terraform apply"
 
 Etape "Test : alerte SNS -> Lambda gardien-tf-incident -> DynamoDB + S3"
-$topic = (terraform -chdir=$dossier output -json services | Out-String | ConvertFrom-Json).alertes
+$topic = (terraform "-chdir=$dossier" output -json services | Out-String | ConvertFrom-Json).alertes
 aws --profile localstack sns publish --topic-arn $topic --message "Test Terraform : CPU 95 %" | Out-Null
 Verifier "sns publish"
 $n = 0
@@ -69,5 +69,5 @@ else { Write-Host "  KO  pas d'incident (docker compose logs localstack)" -Foreg
 aws --profile localstack s3 ls s3://gardien-tf-rapports-local --recursive
 
 Etape "Ressources créées par Terraform"
-terraform -chdir=$dossier state list
+terraform "-chdir=$dossier" state list
 Write-Host "`nPour tout supprimer : .\scripts\terraform-local.ps1 -Detruire" -ForegroundColor Green

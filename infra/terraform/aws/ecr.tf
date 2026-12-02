@@ -14,7 +14,7 @@ resource "aws_ecr_repository" "r" {
 resource "aws_ecr_lifecycle_policy" "r" {
   for_each   = aws_ecr_repository.r
   repository = each.value.name
-  policy     = jsonencode({
+  policy = jsonencode({
     rules = [{
       rulePriority = 1
       description  = "Garder les 10 dernieres images"

@@ -13,7 +13,7 @@ resource "aws_sqs_queue" "missions" {
   receive_wait_time_seconds  = 20  # attente longue : moins de requêtes, moins cher
   message_retention_seconds  = 86400
   sqs_managed_sse_enabled    = true
-  redrive_policy             = jsonencode({
+  redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.missions_dlq.arn
     maxReceiveCount     = 3
   })
@@ -30,7 +30,7 @@ resource "aws_sqs_queue" "notifications" {
   visibility_timeout_seconds = 180 # au moins 6 x le timeout de la Lambda
   message_retention_seconds  = 86400
   sqs_managed_sse_enabled    = true
-  redrive_policy             = jsonencode({
+  redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.notifications_dlq.arn
     maxReceiveCount     = 3
   })

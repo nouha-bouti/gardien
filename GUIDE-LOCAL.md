@@ -165,7 +165,7 @@ docker compose -f ci/jenkins/docker-compose.yml stop
 ## E. Kubernetes avec Minikube
 
 ```powershell
-minikube start --driver=docker --cpus=2 --memory=4096
+minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0
 .\scripts\deployer-local.ps1 -SansBuild     # images de Jenkins ; sans -SansBuild : le script les construit
 ```
 
@@ -201,7 +201,7 @@ Il faut 6 Go pour Minikube : arrêter tout le reste sauf LocalStack.
 
 ```powershell
 minikube delete
-minikube start --driver=docker --cpus=2 --memory=6144
+minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0
 .\scripts\deployer-local.ps1 -SansBuild -Monitoring     # 5 à 10 min
 ```
 

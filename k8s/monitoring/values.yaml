@@ -33,9 +33,14 @@ grafana:
   persistence:                            # les tableaux de bord survivent au redémarrage
     enabled: true
     size: 2Gi
-  resources:
-    requests: { cpu: 50m, memory: 128Mi }
-    limits: { memory: 256Mi }
+  resources:                              # Grafana 13 dépasse 256 Mo au 1er démarrage (migrations)
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 512Mi }
+  livenessProbe:                          # Grafana 13 met plusieurs minutes à démarrer sur un petit PC
+    httpGet: { path: /api/health, port: 3000 }
+    initialDelaySeconds: 300
+    timeoutSeconds: 30
+    failureThreshold: 10
 
 alertmanager:
   alertmanagerSpec:

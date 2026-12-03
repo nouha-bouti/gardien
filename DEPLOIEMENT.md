@@ -127,11 +127,10 @@ Puis :
 ## 8. Monitoring sur EKS
 
 ```powershell
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 kubectl create namespace monitoring
 $g = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 16 | ForEach-Object { [char]$_ })
 kubectl create secret generic grafana-admin -n monitoring --from-literal=admin-user=admin --from-literal=admin-password=$g
-helm upgrade --install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait
+helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait
 kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/prometheusrule.yaml
 kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
 ```

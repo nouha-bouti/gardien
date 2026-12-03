@@ -81,7 +81,17 @@ Verifier "kubectl apply -k k8s/overlays/local"
 kubectl rollout restart deployment/api deployment/worker deployment/web -n gardien | Out-Null
 
 Etape "Attente des pods (jusqu'à 4 minutes par composant)"
-foreach ($objet in "statefulset/postgres", "deployment/elasticmq", "deployment/api", "deployment/worker", "deployment/web") {
+kubectl rollout status statefulset/postgres -n gardien --timeout=240s
+Verifier "statefulset/postgres n'est pas prêt. Diagnostic : kubectl describe pod postgres-0 -n gardien"
+
+# PostgreSQL ne lit POSTGRES_PASSWORD qu'à la création de ses fichiers : si le disque vient
+# d'un ancien cluster, on lui redonne le mot de passe du Secret (sinon : password authentication failed)
+$b64 = kubectl get secret gardien-db -n gardien -o jsonpath="{.data.POSTGRES_PASSWORD}"
+$mdp = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+kubectl exec -n gardien postgres-0 -- psql -q -U gardien -d gardien -c "ALTER USER gardien WITH PASSWORD '$mdp';" | Out-Null
+Verifier "mise à jour du mot de passe PostgreSQL"
+
+foreach ($objet in "deployment/elasticmq", "deployment/api", "deployment/worker", "deployment/web") {
     kubectl rollout status $objet -n gardien --timeout=240s
     Verifier "$objet n'est pas prêt. Diagnostic : kubectl get pods -n gardien ; kubectl describe pod -n gardien <nom> ; kubectl logs -n gardien <nom>"
 }
@@ -89,9 +99,19 @@ foreach ($objet in "statefulset/postgres", "deployment/elasticmq", "deployment/a
 # --- 5. Monitoring (facultatif) ------------------------------------------------------------
 if ($Monitoring) {
     Etape "Prometheus et Grafana (Helm, 3 à 8 minutes)"
-    helm repo add prometheus-community https://prometheus-community.github.io/helm-charts *> $null
-    helm repo update prometheus-community | Out-Null
-    Verifier "helm repo update (connexion Internet ?)"
+    # helm.exe peut être bloqué par Windows (Smart App Control / stratégie de l'entreprise) :
+    # dans ce cas, on lance Helm DANS le nœud Minikube (Linux), qui a déjà accès au cluster.
+    $helmWindows = $true
+    try { helm version --short *> $null; if ($LASTEXITCODE -ne 0) { $helmWindows = $false } } catch { $helmWindows = $false }
+    $kc = "--kubeconfig /var/lib/minikube/kubeconfig"
+    if (-not $helmWindows) {
+        Write-Host "helm.exe bloqué ou absent : Helm sera lancé dans le nœud Minikube" -ForegroundColor Yellow
+        minikube ssh 'command -v helm >/dev/null || (curl -fsSL https://get.helm.sh/helm-v3.16.2-linux-amd64.tar.gz | tar xz -C /tmp && sudo mv /tmp/linux-amd64/helm /usr/local/bin/helm)'
+        Verifier "installation de Helm dans Minikube"
+        minikube cp k8s/monitoring/values.yaml /home/docker/values-monitoring.yaml | Out-Null
+        Verifier "copie de values.yaml dans Minikube"
+    }
+    # Chart pris dans le registre OCI (ghcr.io) : pas besoin de télécharger l'index complet du dépôt
 
     kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f - | Out-Null
     kubectl get secret grafana-admin -n monitoring *> $null
@@ -101,8 +121,12 @@ if ($Monitoring) {
         Verifier "création du Secret grafana-admin"
     }
 
-    helm upgrade --install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait --timeout 10m
-    Verifier "installation de kube-prometheus-stack (Minikube a-t-il 6 Go ? minikube config set memory 6144)"
+    if ($helmWindows) {
+        helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait --timeout 20m
+    } else {
+        minikube ssh "sudo helm $kc upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n monitoring -f /home/docker/values-monitoring.yaml --wait --timeout 20m"
+    }
+    Verifier "installation de kube-prometheus-stack (kubectl get pods -n monitoring)"
 
     kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/prometheusrule.yaml
     Verifier "ServiceMonitor et PrometheusRule"

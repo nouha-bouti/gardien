@@ -11,7 +11,7 @@
 #   4. Minikube : Gardien dans Kubernetes, puis scripts/tester-local.sh à travers Kubernetes
 #   5. Prometheus + Grafana, puis ouvre toutes les pages (scripts/demarrer.sh)
 #
-# Avant (une fois) : bash scripts/preparer-mac.sh
+# La première fois, il lance tout seul scripts/preparer-mac.sh (outils, Docker, .venv, profil localstack, .env).
 # Ne modifie aucun fichier suivi par Git : rien à commiter ni à pousser.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -46,10 +46,30 @@ essayer() {
 }
 
 ETAPE=0
-[ -f .env ] || { ETAPE=0; echec "pas de .env : lance d'abord  bash scripts/preparer-mac.sh"; }
-docker version > /dev/null 2>&1 || { ETAPE=0; echec "Docker Desktop n'est pas lancé (open -a Docker)"; }
+# Préparation du Mac faite automatiquement la première fois (outils, Docker, .venv, profil localstack, .env)
+BESOIN=0
+for outil in minikube kubectl terraform aws helm; do command -v "$outil" > /dev/null || BESOIN=1; done
+[ -d .venv ] && [ -f .env ] || BESOIN=1
+aws configure get endpoint_url --profile localstack > /dev/null 2>&1 || BESOIN=1
+docker version > /dev/null 2>&1 || BESOIN=1
+if [ "$BESOIN" -eq 1 ]; then
+  printf '\n\033[1;35m################  PRÉPARATION DU MAC (une seule fois)  ################\033[0m\n'
+  bash scripts/preparer-mac.sh || echec "préparation du Mac (bash scripts/preparer-mac.sh)"
+fi
+[ -f .env ] || echec "pas de .env"
+docker version > /dev/null 2>&1 || echec "Docker Desktop n'est pas lancé (open -a Docker)"
 [ -d .venv ] && source .venv/bin/activate
 export PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10 PIP_RESUME_RETRIES=30
+
+# LocalStack relance init.sh à chaque démarrage : on attend que le DERNIER bloc [init] soit « Prêt »
+attendre_localstack() {
+  etape "Attente de LocalStack : création de la Lambda incident (5 minutes max)"
+  for i in $(seq 1 100); do
+    docker compose logs localstack 2>&1 | grep '\[init\]' | tail -1 | grep -q '\[init\] Pr' && { ok "LocalStack prêt"; return 0; }
+    sleep 3
+  done
+  echec "LocalStack n'a pas fini son initialisation : docker compose logs localstack --tail 30 (jeton LOCALSTACK_AUTH_TOKEN ?)"
+}
 
 lancer_test() {
   if [ -f scripts/tester-local.sh ]; then
@@ -71,13 +91,7 @@ if faire 1; then
   done
   etape "Démarrage (7 conteneurs)"
   docker compose up -d || echec "docker compose up"
-  etape "Attente de LocalStack ([init] Prêt, 3 minutes max)"
-  for i in $(seq 1 60); do
-    docker compose logs localstack 2>&1 | grep -q '\[init\] Pr' && break
-    sleep 3
-  done
-  docker compose logs localstack 2>&1 | grep -q '\[init\] Pr' || echec "LocalStack n'est pas prêt : docker compose logs localstack (jeton LOCALSTACK_AUTH_TOKEN ?)"
-  ok "LocalStack prêt"
+  attendre_localstack
   docker compose ps
   etape "Test de bout en bout"
   sleep 10
@@ -90,6 +104,7 @@ ETAPE=2
 if faire 2; then
   titre 2 "Terraform contre LocalStack"
   docker compose up -d localstack > /dev/null
+  attendre_localstack
   bash scripts/terraform-local.sh || echec "terraform-local.sh"
   git restore infra/terraform/local/.terraform.lock.hcl 2> /dev/null
   ok "étape 2 réussie"

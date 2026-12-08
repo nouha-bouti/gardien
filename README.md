@@ -17,6 +17,7 @@ Le montant d'une commande est calculé par notre code à partir des prix de la b
 > **Version finale (mini-projet DevOps & Cloud AWS, Pr Belguidoum)** : Kubernetes (Minikube puis Amazon EKS),
 > Jenkins, Terraform, Prometheus + Grafana, journal d'audit DynamoDB et chaîne CloudWatch → SNS → Lambda.
 >
+> - **Tout lancer et tester en une commande** : `.\scripts\tout-tester.ps1` (Windows) ou `bash scripts/tout-tester-mac.sh` (Mac)
 > - Tout tester en local, pas à pas : **[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (Windows) ou **[GUIDE-MAC.md](GUIDE-MAC.md)** (Mac, en 3 commandes)
 > - Déployer sur AWS (Learner Lab) : **[DEPLOIEMENT.md](DEPLOIEMENT.md)** (schéma de l'architecture inclus)
 > - Ce qui a changé depuis la version 6, et pourquoi : **[CHANGEMENTS.md](CHANGEMENTS.md)**

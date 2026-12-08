@@ -3,14 +3,16 @@
 Version Mac de [GUIDE-LOCAL.md](GUIDE-LOCAL.md) (écrit pour Windows). Les scripts `.sh` font la même chose
 que les scripts `.ps1` d'Ines. **On ne modifie rien et on ne pousse rien** : on récupère la version finale, on teste.
 
-## En 3 commandes
+## Une seule commande
 
 ```bash
 cd ~/projets/gardien            # ton dossier du projet
-git pull                        # la version finale (avec les scripts Mac)
-bash scripts/preparer-mac.sh    # une seule fois : outils, Docker, .venv, profil localstack, .env
-bash scripts/tout-tester-mac.sh # toutes les étapes, une par une
+git pull                        # la version finale
+bash scripts/tout-tester-mac.sh # TOUT : préparation du Mac (1re fois), puis les 5 étapes
 ```
+
+La première fois, `tout-tester-mac.sh` lance tout seul `scripts/preparer-mac.sh` (outils Homebrew, Docker,
+`.venv`, profil `localstack`, `.env`).
 
 `tout-tester-mac.sh` enchaîne les 5 étapes qu'Ines a validées sur Windows. Il s'arrête à la première erreur
 et te dit comment reprendre (`--depuis N`). Le seul moment où il faut cliquer : la création du job Jenkins

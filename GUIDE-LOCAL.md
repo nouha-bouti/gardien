@@ -3,6 +3,10 @@
 Ce guide fait tourner **toute** la chaîne du mini-projet sur le PC, avant de dépenser le moindre dollar AWS.
 Les commandes sont pour **PowerShell** (terminal d'IntelliJ IDEA), lancées depuis `C:\projets\gardien`.
 
+**En une seule commande** : `.\scripts\tout-tester.ps1` enchaîne les phases B à F ci-dessous (avec `-SansJenkins` pour
+sauter Jenkins, `-Depuis N` pour reprendre à une étape). Sur Mac : voir [GUIDE-MAC.md](GUIDE-MAC.md). Ce guide détaille
+chaque phase, pour comprendre ou dépanner.
+
 | Phase | Ce qu'on prouve | Remplace sur AWS | Durée |
 | --- | --- | --- | --- |
 | A. Tests automatiques | Le code marche (36 tests) | Étape « Tests » de Jenkins | 5 min |

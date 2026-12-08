@@ -1,4 +1,4 @@
-<#
+﻿<#
   Rallume TOUT ce qu'il faut pour montrer Gardien, en une commande (après un redémarrage du PC par exemple).
 
     .\scripts\demarrer.ps1              Minikube + LocalStack + Gardien dans Kubernetes + Prometheus + Grafana

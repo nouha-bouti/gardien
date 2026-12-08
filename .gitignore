@@ -29,7 +29,7 @@ ngrok.exe
 .idea/
 .vscode/
 
-# Configuration du backend Terraform (propre à votre compte)
-infra/terraform/aws/backend.hcl
+# Fichiers générés par les scripts AWS (kubeconfig, overlay rempli, journaux)
+.aws-rendu/
 # Rapports de tests récupérés par Jenkins
 rapports/

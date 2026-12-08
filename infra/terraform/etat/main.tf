@@ -1,13 +1,13 @@
 # ÉTAPE 0 — à lancer UNE SEULE FOIS par compte AWS (état stocké sur le PC, dans ce dossier).
-# Crée l'endroit où Terraform rangera l'état de TOUTE l'infrastructure :
+# Crée l'endroit où Terraform rangera l'état des couches socle et session :
 #   - un bucket S3 versionné et chiffré  (le fichier d'état)
 #   - une table DynamoDB                  (le verrou : deux personnes ne peuvent pas lancer apply en même temps)
-#   - un budget AWS (si le Learner Lab l'autorise)
 #
 #   cd infra/terraform/etat
 #   terraform init
 #   terraform apply
-#   -> recopier la sortie « backend_hcl » dans infra/terraform/aws/backend.hcl
+# (scripts/aws-demarrer.sh le fait tout seul la première fois, puis réutilise le bucket et la table)
+# Ce bucket et cette table restent jusqu'à la fin du projet : ils ne coûtent presque rien.
 
 terraform {
   required_version = ">= 1.6"
@@ -31,23 +31,6 @@ variable "region" {
 variable "projet" {
   type    = string
   default = "gardien"
-}
-
-variable "creer_budget" {
-  description = "Créer une alerte de budget (mettre false si le Learner Lab répond AccessDenied)"
-  type        = bool
-  default     = false
-}
-
-variable "budget_mensuel" {
-  description = "Montant en dollars au-delà duquel on est prévenu"
-  type        = number
-  default     = 40
-}
-
-variable "email_budget" {
-  type    = string
-  default = ""
 }
 
 data "aws_caller_identity" "moi" {}
@@ -91,30 +74,10 @@ resource "aws_dynamodb_table" "verrou" {
   }
 }
 
-resource "aws_budgets_budget" "mensuel" {
-  count        = var.creer_budget && var.email_budget != "" ? 1 : 0
-  name         = "${var.projet}-budget"
-  budget_type  = "COST"
-  limit_amount = tostring(var.budget_mensuel)
-  limit_unit   = "USD"
-  time_unit    = "MONTHLY"
-
-  notification {
-    comparison_operator        = "GREATER_THAN"
-    threshold                  = 80
-    threshold_type             = "PERCENTAGE"
-    notification_type          = "ACTUAL"
-    subscriber_email_addresses = [var.email_budget]
-  }
+output "bucket" {
+  value = aws_s3_bucket.etat.id
 }
 
-output "backend_hcl" {
-  description = "À recopier dans infra/terraform/aws/backend.hcl"
-  value       = <<-EOT
-    bucket         = "${aws_s3_bucket.etat.id}"
-    key            = "gardien/aws.tfstate"
-    region         = "${var.region}"
-    dynamodb_table = "${aws_dynamodb_table.verrou.name}"
-    encrypt        = true
-  EOT
+output "table_verrous" {
+  value = aws_dynamodb_table.verrou.name
 }

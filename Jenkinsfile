@@ -23,7 +23,8 @@ pipeline {
         REGION      = 'us-east-1'
         CLUSTER     = 'gardien-eks'
         NAMESPACE   = 'gardien'
-        VERSION     = "${env.BUILD_NUMBER}"
+        // build + commit : unique même si Jenkins est recréé à chaque session (ECR refuse d'écraser un tag)
+        VERSION     = "${env.BUILD_NUMBER}-${(env.GIT_COMMIT ?: 'sanscommit').substring(0, 7)}"
         TRIVY_IMAGE = 'aquasec/trivy:0.65.0'
         RESEAU_CI   = "gardien-ci-${env.BUILD_NUMBER}"
         BASE_CI     = "gardien-ci-pg-${env.BUILD_NUMBER}"
@@ -125,6 +126,11 @@ pipeline {
                     REGISTRE="$COMPTE.dkr.ecr.$REGION.amazonaws.com"
                     aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRE"
                     for img in gardien-backend gardien-web; do
+                        # dépôts ECR « IMMUTABLE » : si cette version existe déjà, on ne la renvoie pas
+                        if aws ecr describe-images --region "$REGION" --repository-name $img --image-ids imageTag=$VERSION > /dev/null 2>&1; then
+                            echo "$img:$VERSION déjà dans ECR"
+                            continue
+                        fi
                         docker tag $img:$VERSION "$REGISTRE/$img:$VERSION"
                         docker push "$REGISTRE/$img:$VERSION"
                     done
@@ -141,9 +147,9 @@ pipeline {
                     aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --kubeconfig ./kubeconfig
                     export KUBECONFIG=./kubeconfig
 
-                    # Tout premier déploiement : il est fait à la main (kubectl apply -k k8s/overlays/aws)
+                    # Premier déploiement de la session : fait par scripts/aws-demarrer.sh (secrets, overlay, Load Balancer)
                     if ! kubectl -n "$NAMESPACE" get deployment api > /dev/null 2>&1; then
-                        echo "Images $VERSION envoyées dans ECR. Premier déploiement : voir DEPLOIEMENT.md (kubectl apply -k)."
+                        echo "Images $VERSION envoyées dans ECR. Gardien n'est pas encore dans EKS : bash scripts/aws-demarrer.sh"
                         exit 0
                     fi
 

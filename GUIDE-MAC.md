@@ -47,7 +47,10 @@ Une étape seule : `bash scripts/tout-tester-mac.sh --seulement 4`.
 | `scripts/deployer-local.sh` | Déploie dans Minikube (`--sans-build`, `--monitoring`) |
 | `scripts/demarrer.sh` | Rallume tout après un redémarrage et ouvre les pages (`--jenkins`, `--arreter`) |
 | `scripts/nettoyer-local.sh` | Arrête tout (`--tout` supprime aussi volumes et cluster) |
-| `scripts/cleanup.sh` | Plus tard, sur AWS : supprime tout ce qui coûte |
+| `scripts/aws-demarrer.sh` | AWS : crée la session (EKS) et déploie Gardien — voir plus bas |
+| `scripts/aws-arreter.sh` | AWS : détruit la session payante, garde le socle gratuit |
+| `scripts/aws-etat.sh` | AWS : budget estimé, ce qui coûte, mot de passe Jenkins |
+| `scripts/cleanup.sh` | AWS, fin du projet : supprime tout |
 
 ## Pour montrer le résultat (vidéo, rapport)
 
@@ -79,3 +82,17 @@ bash scripts/demarrer.sh            # ou --jenkins pour ajouter Jenkins
 | Une page ne répond plus | `bash scripts/demarrer.sh` |
 
 À la fin : `bash scripts/nettoyer-local.sh`, puis `git status` doit être propre (sinon `git restore .`).
+
+## Sur AWS (Learner Lab) depuis le Mac
+
+Tout est expliqué dans **[DEPLOIEMENT.md](DEPLOIEMENT.md)**. En bref :
+
+```bash
+brew install awscli terraform kubectl helm     # une fois (déjà fait par preparer-mac.sh)
+# Learner Lab : Start Lab → AWS Details → AWS CLI : Show → coller le bloc dans ~/.aws/credentials
+bash scripts/aws-demarrer.sh                   # ≈ 25 min ; --jenkins pour Jenkins, --monitoring pour Grafana
+bash scripts/aws-etat.sh                       # budget estimé (email automatique tous les 5 $)
+bash scripts/aws-arreter.sh                    # À CHAQUE FIN D'ESSAI, avant End Lab
+```
+
+Sur Mac M1/M2/M3, les images sont construites pour x86 (`--platform linux/amd64`) : c'est automatique.

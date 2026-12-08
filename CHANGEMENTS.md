@@ -166,10 +166,11 @@ L'ancien Terraform (EC2 + RDS + CloudFront + Cognito + GitHub Actions) est **sup
 
 | Dossier | Rôle | Où on le teste |
 | --- | --- | --- |
-| `infra/terraform/etat/` | Étape 0 : bucket S3 versionné (état) + table DynamoDB (verrou) + budget facultatif | AWS (une fois) |
+| `infra/terraform/etat/` | Étape 0 : bucket S3 versionné (état) + table DynamoDB (verrou) | AWS (une fois) |
 | `infra/terraform/modules/services/` | SQS + DLQ, DynamoDB audit et incidents, S3 fichiers et rapports, **5 Lambda**, EventBridge, SNS, alarmes | **LocalStack** et AWS |
 | `infra/terraform/local/` | Appelle le module avec les adresses de LocalStack (noms `gardien-tf-*`) | **LocalStack** |
-| `infra/terraform/aws/` | VPC (2 sous-réseaux publics, sans NAT), **EKS 1.36** + 2 nœuds t3.medium, modules EKS (ebs-csi, metrics-server…), **ECR**, **EC2 Jenkins**, alarme CPU des nœuds, et le module services | AWS |
+| `infra/terraform/socle/` | **Gardé** entre les essais (≈ 0,50 $/mois) : VPC (2 sous-réseaux publics, sans NAT), **ECR**, le module services, **surveillance du budget** (Lambda `gardien-budget`, email tous les 5 $) | AWS |
+| `infra/terraform/session/` | **Détruit après chaque essai** (≈ 0,22 $/h) : **EKS 1.36** + 2 nœuds t3.medium, modules EKS (ebs-csi, metrics-server…), **EC2 Jenkins** (option, configuré par JCasC), alarme CPU des nœuds | AWS |
 
 Choix importants :
 
@@ -179,7 +180,7 @@ Choix importants :
 - Lambda : `INTERNE_TOKEN` en variable d'environnement (plus de Secrets Manager) ; SES remplacé par `console`/`smtp`.
 - Jenkins et les nœuds partagent LabRole : EKS voit Jenkins comme un « nœud ». `k8s/overlays/aws/jenkins-rbac.yaml`
   lui donne **seulement** le droit de changer les images dans le namespace `gardien`.
-- L'adresse du Load Balancer n'existe qu'après le déploiement Kubernetes : 2ᵉ `terraform apply` avec `adresse_lb`.
+- L'adresse du Load Balancer n'existe qu'après le déploiement Kubernetes : `aws-demarrer.sh` la donne ensuite au socle (`adresse_lb`).
 
 ## 6. Scripts
 
@@ -189,7 +190,10 @@ Choix importants :
 | `scripts/terraform-local.ps1` | Build des Lambda, `terraform fmt/validate/apply` sur LocalStack, test de l'alerte ; `-Detruire` |
 | `scripts/deployer-local.ps1` | `-SansBuild` reprend maintenant les images construites par Jenkins, et les charge toujours dans Minikube |
 | `scripts/nettoyer-local.ps1` | Arrête compose, Jenkins, Minikube ; `-Tout` supprime aussi les volumes |
-| `scripts/cleanup.sh` | AWS : supprime d'abord ce que Kubernetes a créé (Load Balancer, disques EBS), puis `terraform destroy`, puis vérifie qu'il ne reste rien de payant |
+| `scripts/aws-demarrer.sh` | AWS en une commande : état, Lambda, socle, images ECR (amd64), session EKS, application, Load Balancer |
+| `scripts/aws-arreter.sh` | AWS, fin d'essai : Load Balancer et disques créés par Kubernetes, puis `terraform destroy` de la session |
+| `scripts/aws-etat.sh` | Budget estimé, ce qui coûte, `--corriger`, `--test-email`, `--jenkins` |
+| `scripts/cleanup.sh` | AWS, fin du projet : session + socle (`--tout` : + état), puis vérifie qu'il ne reste rien de payant |
 
 Guides : **[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (tout en local, phases A à G) et **[DEPLOIEMENT.md](DEPLOIEMENT.md)** (AWS).
 
@@ -208,3 +212,16 @@ Guides : **[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (tout en local, phases A à G) et 
 | État Terraform sur le PC | **S3 + verrou DynamoDB** | Travail à deux (binôme) sans écraser l'état |
 | SQS, 4 Lambda, EventBridge, S3 fichiers | **Gardés** + Lambda **incident** | Fonctionnent avec LabRole et coûtent presque rien |
 | SES | `EMAIL_MODE=console` ou `smtp` | SES est souvent indisponible dans le Learner Lab |
+
+## 8. Déploiement AWS en deux couches + alertes budget
+
+| Avant | Maintenant | Pourquoi |
+| --- | --- | --- |
+| Un seul dossier `infra/terraform/aws` | **`socle/`** (gardé) + **`session/`** (détruite après chaque essai) | Ne payer EKS, EC2 et Load Balancer que pendant les essais ; garder ECR, données et Lambda |
+| Budget AWS Budgets facultatif (souvent refusé dans le Learner Lab) | Lambda **`gardien-budget`** toutes les heures : estimation, **email tous les 5 $** à Nouha et Ines, rappel si une session tourne depuis 4 h | Fonctionne avec LabRole, même sans accès à la facturation |
+| Déploiement à la main (10 commandes) | `bash scripts/aws-demarrer.sh` / `aws-arreter.sh` (Mac et Git Bash, `.\scripts\aws.ps1` sous PowerShell) | Une commande, rien à oublier |
+| Jenkins : assistant + création du job à la main | **Configuration as Code** : admin + mot de passe aléatoire, job `gardien` déjà créé | Jenkins est recréé à chaque session |
+| Images en `latest`/numéro de build | Version = **commit Git** (script) ou `build-commit` (Jenkins), construites en **linux/amd64** | ECR immuable ; Mac Apple Silicon → nœuds x86 |
+| Overlay `aws` à remplir à la main | Rempli automatiquement dans `.aws-rendu/` (compte, version, adresse du LB) | Rien à modifier ni à commiter |
+
+LabRole est écrit et utilisé dans tous les fichiers concernés (`data "aws_iam_role" "lab"`, `LabInstanceProfile`).

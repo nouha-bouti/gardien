@@ -14,7 +14,7 @@ from pathlib import Path
 
 ICI = Path(__file__).parent
 BUILD = ICI / "build"
-FONCTIONS = ["notifications", "import_catalogue", "expiration", "rapport", "incident"]
+FONCTIONS = ["notifications", "import_catalogue", "expiration", "rapport", "incident", "budget"]
 
 
 def construire(nom):

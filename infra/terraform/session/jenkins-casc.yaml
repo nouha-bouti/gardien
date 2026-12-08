@@ -1,0 +1,47 @@
+# Jenkins Configuration as Code : Jenkins démarre déjà configuré (pas d'assistant, pas de clics).
+# Les ${...} sont remplacés par Jenkins avec les variables d'environnement du conteneur.
+jenkins:
+  systemMessage: "Gardien - Jenkins sur AWS, configure automatiquement (Configuration as Code)"
+  numExecutors: 2
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - usernamePassword:
+              scope: GLOBAL
+              id: "github"
+              description: "Lecture du depot GitHub"
+              username: "git"
+              password: "${GITHUB_TOKEN:-aucun}"
+
+jobs:
+  - script: |
+      pipelineJob('gardien') {
+        description('Pipeline CI/CD de Gardien : tests, images, Trivy, ECR, EKS (Build with Parameters -> CIBLE = aws)')
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('${DEPOT_GIT}')
+                  // dépôt privé : jeton GitHub (variable GITHUB_TOKEN au lancement de aws-demarrer.sh)
+                  if ('${AVEC_JETON:-non}' == 'oui') { credentials('github') }
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }

@@ -1,4 +1,5 @@
-# Cluster Amazon EKS + 2 nœuds t3.medium (un par zone) + modules complémentaires.
+# Cluster Amazon EKS + 2 nœuds t3.medium (un par zone) + modules complémentaires (couche SESSION).
+# Rôle du cluster et des nœuds : LabRole (Learner Lab).
 # Coût : 0,10 $/h pour le cluster + 2 x 0,0416 $/h pour les nœuds (≈ 0,19 $/h au total).
 
 resource "aws_eks_cluster" "c" {
@@ -7,7 +8,7 @@ resource "aws_eks_cluster" "c" {
   role_arn = data.aws_iam_role.lab.arn
 
   vpc_config {
-    subnet_ids              = aws_subnet.public[*].id
+    subnet_ids              = local.socle.sous_reseaux
     endpoint_public_access  = true # kubectl depuis le PC et depuis l'EC2 Jenkins
     endpoint_private_access = true # les nœuds parlent au cluster sans sortir du VPC
   }
@@ -55,7 +56,7 @@ resource "aws_eks_node_group" "n" {
   cluster_name    = aws_eks_cluster.c.name
   node_group_name = "${var.projet}-noeuds"
   node_role_arn   = data.aws_iam_role.lab.arn
-  subnet_ids      = aws_subnet.public[*].id
+  subnet_ids      = local.socle.sous_reseaux
   ami_type        = "AL2023_x86_64_STANDARD"
   capacity_type   = "ON_DEMAND"
   instance_types  = [var.type_noeud]

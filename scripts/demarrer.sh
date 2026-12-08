@@ -46,7 +46,8 @@ echo "Docker répond"
 
 etape "Minikube (Kubernetes v1.35.0)"
 if ! minikube status > /dev/null 2>&1; then
-  minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0 || echec "minikube start"
+  minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0 \
+    || echec "minikube start (cluster d'une autre version ? minikube delete, puis bash scripts/tout-tester-mac.sh --depuis 4)"
 fi
 kubectl config use-context minikube > /dev/null
 echo "Minikube tourne"

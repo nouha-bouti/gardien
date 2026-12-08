@@ -1,6 +1,15 @@
-# Serveur Jenkins (EC2) : construit les images, les scanne, les pousse dans ECR, met à jour EKS.
+# Serveur Jenkins (EC2, FACULTATIF : avec_jenkins = true, ou  bash scripts/aws-demarrer.sh --jenkins).
+# Construit les images, les scanne, les pousse dans ECR, met à jour EKS.
 # Ses droits AWS viennent de LabInstanceProfile (LabRole) : aucune clé dans Jenkins.
 # Droits Kubernetes : voir k8s/overlays/aws/jenkins-rbac.yaml.
+# Configuré AUTOMATIQUEMENT (Jenkins Configuration as Code) : compte « admin » avec un mot de passe
+# tiré au hasard (sortie jenkins_mot_de_passe), job « gardien » déjà créé : rien à cliquer.
+
+resource "random_password" "jenkins" {
+  count   = var.avec_jenkins ? 1 : 0
+  length  = 20
+  special = false
+}
 
 data "aws_ami" "al2023" {
   most_recent = true
@@ -12,9 +21,10 @@ data "aws_ami" "al2023" {
 }
 
 resource "aws_security_group" "jenkins" {
+  count       = var.avec_jenkins ? 1 : 0
   name        = "${var.projet}-jenkins"
   description = "Jenkins : interface web et SSH depuis les adresses autorisees"
-  vpc_id      = aws_vpc.principal.id
+  vpc_id      = local.socle.vpc_id
 
   ingress {
     description = "Interface Jenkins"
@@ -42,19 +52,24 @@ resource "aws_security_group" "jenkins" {
 }
 
 resource "aws_instance" "jenkins" {
+  count                  = var.avec_jenkins ? 1 : 0
   ami                    = data.aws_ami.al2023.id
   instance_type          = var.type_jenkins
-  subnet_id              = aws_subnet.public[0].id
-  vpc_security_group_ids = [aws_security_group.jenkins.id]
+  subnet_id              = local.socle.sous_reseaux[0]
+  vpc_security_group_ids = [aws_security_group.jenkins[0].id]
   iam_instance_profile   = "LabInstanceProfile"
   key_name               = var.cle_ssh != "" ? var.cle_ssh : null
 
   # Même image Jenkins que sur le PC (ci/jenkins), construite au premier démarrage
   user_data = templatefile("${path.module}/jenkins.sh.tftpl", {
-    dockerfile = file("${path.root}/../../../ci/jenkins/Dockerfile")
-    plugins    = file("${path.root}/../../../ci/jenkins/plugins.txt")
-    region     = var.region
-    cluster    = local.cluster
+    dockerfile   = file("${path.root}/../../../ci/jenkins/Dockerfile")
+    plugins      = file("${path.root}/../../../ci/jenkins/plugins.txt")
+    casc         = file("${path.module}/jenkins-casc.yaml")
+    region       = var.region
+    cluster      = local.cluster
+    mot_de_passe = random_password.jenkins[0].result
+    github_token = var.github_token
+    depot_git    = var.depot_git
   })
   user_data_replace_on_change = true
 

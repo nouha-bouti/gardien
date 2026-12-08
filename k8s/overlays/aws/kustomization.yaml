@@ -1,9 +1,9 @@
-# Gardien sur AMAZON EKS. À compléter avec la sortie « a_remplacer_dans_overlay_aws » de Terraform :
-#   COMPTE         -> numéro du compte AWS (3 endroits : 2 images + CATALOGUE_BUCKET)
-#   newTag "1"     -> numéro du build Jenkins qui a poussé les images dans ECR (1er déploiement)
-#   ADRESSE-DU-LB  -> adresse du Load Balancer (kubectl get svc web -n gardien), après le 1er déploiement
-#   kubectl apply -k k8s/overlays/aws
-# Ensuite, Jenkins change seulement le numéro de version des images (kubectl set image).
+# Gardien sur AMAZON EKS. Les valeurs en MAJUSCULES sont remplies AUTOMATIQUEMENT par
+# scripts/aws-demarrer.sh (dans une copie temporaire, ce fichier ne change jamais) :
+#   COMPTE         -> numéro du compte AWS du Learner Lab (images ECR + bucket des fichiers)
+#   VERSION        -> version des images poussées dans ECR (commit Git)
+#   ADRESSE-DU-LB  -> adresse du Load Balancer, connue après le déploiement (PUBLIC_URL)
+# Ensuite, Jenkins change seulement la version des images (kubectl set image).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -17,10 +17,10 @@ resources:
 images:
   - name: gardien-backend
     newName: COMPTE.dkr.ecr.us-east-1.amazonaws.com/gardien-backend
-    newTag: "1"
+    newTag: "VERSION"
   - name: gardien-web
     newName: COMPTE.dkr.ecr.us-east-1.amazonaws.com/gardien-web
-    newTag: "1"
+    newTag: "VERSION"
 
 patches:
   # Les pods utilisent les vrais SQS et DynamoDB : SQS_ENDPOINT et DYNAMODB_ENDPOINT restent vides.

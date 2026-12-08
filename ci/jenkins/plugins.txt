@@ -5,3 +5,5 @@ timestamper
 pipeline-stage-view
 credentials-binding
 ws-cleanup
+configuration-as-code
+job-dsl

@@ -127,9 +127,10 @@ aws --profile localstack sqs list-queues
 
 Supprimer : `.\scripts\terraform-local.ps1 -Detruire`
 
-> La partie **EKS, VPC, ECR et EC2 Jenkins** (`infra/terraform/aws`) ne peut pas tourner sur LocalStack
-> (EKS demande le plan payant). On la vérifie avec `terraform validate` :
-> `terraform -chdir=infra/terraform/aws init -backend=false` puis `terraform -chdir=infra/terraform/aws validate`.
+> Les couches **socle** (VPC, ECR, budget) et **session** (EKS, nœuds, Jenkins) ne peuvent pas tourner sur
+> LocalStack (EKS demande le plan payant). On les vérifie avec `terraform validate` :
+> `terraform -chdir=infra/terraform/session init -backend=false` puis `terraform -chdir=infra/terraform/session validate`
+> (pareil avec `socle`). Le vrai déploiement : [DEPLOIEMENT.md](DEPLOIEMENT.md).
 
 ---
 

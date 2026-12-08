@@ -150,8 +150,21 @@ if faire 4; then
   docker compose -f ci/jenkins/docker-compose.yml stop > /dev/null 2>&1
 
   etape "Minikube (Kubernetes v1.35.0, 2 CPU, 4 Go)"
+  demarrer_minikube() {
+    minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0 2>&1 | tee "${TMPDIR:-/tmp}/gardien-minikube.log"
+    return "${PIPESTATUS[0]}"
+  }
   if ! minikube status > /dev/null 2>&1; then
-    minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0 || echec "minikube start"
+    if ! demarrer_minikube; then
+      # Un ancien cluster dans une autre version (ex. v1.37.0) ne peut pas être rétrogradé : on le recrée
+      if grep -q "K8S_DOWNGRADE_UNSUPPORTED" "${TMPDIR:-/tmp}/gardien-minikube.log"; then
+        avert "ancien cluster Minikube dans une autre version de Kubernetes : suppression et recréation en v1.35.0"
+        minikube delete
+        demarrer_minikube || echec "minikube start"
+      else
+        echec "minikube start"
+      fi
+    fi
   fi
   kubectl config use-context minikube > /dev/null
 

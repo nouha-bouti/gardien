@@ -1,4 +1,5 @@
-# Deux dépôts d'images Docker privés (Jenkins y pousse une version par build)
+# Deux dépôts d'images Docker privés (couche SOCLE : quelques centimes par mois, les images restent
+# entre les sessions). scripts/aws-demarrer.sh y pousse une version par commit, Jenkins une par build (« 12-a1b2c3d »).
 
 resource "aws_ecr_repository" "r" {
   for_each             = toset(["gardien-backend", "gardien-web"])
@@ -14,7 +15,7 @@ resource "aws_ecr_repository" "r" {
 resource "aws_ecr_lifecycle_policy" "r" {
   for_each   = aws_ecr_repository.r
   repository = each.value.name
-  policy = jsonencode({
+  policy     = jsonencode({
     rules = [{
       rulePriority = 1
       description  = "Garder les 10 dernieres images"

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Premier démarrage de l'EC2 Jenkins (Amazon Linux 2023). Journal : /var/log/cloud-init-output.log
+set -euxo pipefail
+
+dnf install -y docker git
+systemctl enable --now docker
+
+mkdir -p /opt/jenkins
+cat > /opt/jenkins/Dockerfile <<'FIN_DOCKERFILE'
+${dockerfile}
+FIN_DOCKERFILE
+cat > /opt/jenkins/plugins.txt <<'FIN_PLUGINS'
+${plugins}
+FIN_PLUGINS
+cat > /opt/jenkins/casc.yaml <<'FIN_CASC'
+${casc}
+FIN_CASC
+
+# Secrets lus par Jenkins au démarrage (fichier lisible par root seulement)
+cat > /opt/jenkins/secrets.env <<'FIN_SECRETS'
+JENKINS_ADMIN_PASSWORD=${mot_de_passe}
+GITHUB_TOKEN=${github_token}
+AVEC_JETON=${github_token == "" ? "non" : "oui"}
+DEPOT_GIT=${depot_git}
+FIN_SECRETS
+chmod 600 /opt/jenkins/secrets.env
+
+docker build -t gardien-jenkins /opt/jenkins
+docker run -d --name jenkins --restart unless-stopped -u root \
+  -p 8080:8080 \
+  -e AWS_DEFAULT_REGION=${region} \
+  -e JAVA_OPTS="-Djenkins.install.runSetupWizard=false" \
+  -e CASC_JENKINS_CONFIG=/var/jenkins_home/casc.yaml \
+  --env-file /opt/jenkins/secrets.env \
+  -v jenkins_home:/var/jenkins_home \
+  -v /opt/jenkins/casc.yaml:/var/jenkins_home/casc.yaml:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  gardien-jenkins
+
+echo "Jenkins prêt (configuré automatiquement). Cluster : ${cluster}. Utilisateur : admin"

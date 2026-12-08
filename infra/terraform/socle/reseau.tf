@@ -1,4 +1,5 @@
-# Réseau : un VPC avec 2 sous-réseaux PUBLICS dans 2 zones.
+# Réseau (couche SOCLE, gratuit : VPC, sous-réseaux, Internet Gateway et tables de routage ne coûtent rien).
+# Un VPC avec 2 sous-réseaux PUBLICS dans 2 zones.
 # Pas de NAT Gateway (≈ 0,045 $/h + données) : les nœuds ont une IP publique et sortent
 # directement par l'Internet Gateway. Les pods restent protégés par les security groups
 # d'EKS : seul le Load Balancer du service « web » est ouvert à Internet.
@@ -21,9 +22,9 @@ resource "aws_subnet" "public" {
   cidr_block              = "10.30.${count.index + 1}.0/24"
   availability_zone       = var.zones[count.index]
   map_public_ip_on_launch = true
-  tags = {
-    Name                                     = "${var.projet}-public-${count.index + 1}"
-    "kubernetes.io/role/elb"                 = "1" # le Load Balancer public va ici
+  tags                    = {
+    Name                     = "${var.projet}-public-${count.index + 1}"
+    "kubernetes.io/role/elb" = "1"      # le Load Balancer public va ici
     "kubernetes.io/cluster/${local.cluster}" = "shared"
   }
 }

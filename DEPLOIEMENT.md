@@ -1,167 +1,267 @@
-# Déployer Gardien sur AWS (Learner Lab), étape par étape
+# Déployer Gardien sur AWS (Learner Lab, 50 $)
 
-À faire **seulement après** avoir tout réussi en local ([GUIDE-LOCAL.md](GUIDE-LOCAL.md)).
-Région : `us-east-1`. Rôle : `LabRole` partout (le Learner Lab interdit de créer des rôles IAM).
+À faire **après** avoir réussi les tests locaux ([GUIDE-LOCAL.md](GUIDE-LOCAL.md), [GUIDE-MAC.md](GUIDE-MAC.md)).
+Région : `us-east-1` (la seule du Learner Lab). Rôle : **`LabRole` partout** (le Learner Lab interdit de créer
+des rôles IAM) ; les EC2 utilisent `LabInstanceProfile`, la clé SSH est `vockey`. Aucune clé AWS dans Git.
+
+En résumé, à chaque essai :
+
+```bash
+bash scripts/aws-demarrer.sh      # ≈ 25 min : crée la partie payante et déploie Gardien
+# ... tester, faire la démo ...
+bash scripts/aws-arreter.sh       # ≈ 10 min : détruit la partie payante (à faire À CHAQUE FOIS)
+```
+
+Sur le Mac de Nouha : dans le Terminal. Sur le PC d'Ines : dans **Git Bash**, ou dans PowerShell avec
+`.\scripts\aws.ps1 demarrer` / `.\scripts\aws.ps1 arreter` (ce sont les mêmes scripts).
+
+---
+
+## 1. Les deux couches
+
+L'infrastructure Terraform est coupée en deux, pour ne payer que pendant les essais.
+
+| Couche | Dossier | Contenu | Coût | Durée de vie |
+| --- | --- | --- | --- | --- |
+| **État** | `infra/terraform/etat` | bucket S3 de l'état Terraform + table DynamoDB de verrous | ≈ 0 $ | tout le projet |
+| **Socle** | `infra/terraform/socle` | VPC + 2 sous-réseaux publics (sans NAT), dépôts **ECR**, files **SQS**, tables **DynamoDB**, buckets **S3**, 5 **Lambda** métier, **EventBridge**, **SNS**, alarme DLQ, **surveillance du budget** | ≈ 0,50 $ par mois | tout le projet |
+| **Session** | `infra/terraform/session` | cluster **EKS**, 2 nœuds **t3.medium**, modules EKS (ebs-csi, metrics-server…), alarme CPU, **EC2 Jenkins** (option) + ce que Kubernetes crée : **Load Balancer**, disque **EBS** de PostgreSQL | ≈ 0,22 $/h (0,27 $/h avec Jenkins) | créée au début de l'essai, **détruite à la fin** |
+
+La session lit les sorties du socle (VPC, sous-réseaux, topic SNS) avec `terraform_remote_state` : on peut la
+détruire et la recréer autant de fois qu'on veut sans toucher au socle. Les images Docker restent dans ECR :
+le deuxième essai ne reconstruit rien si le code n'a pas changé.
 
 ```mermaid
 flowchart LR
-  U[Navigateur / téléphone] -->|HTTP| LB[Load Balancer]
-  subgraph EKS[Amazon EKS - 2 nœuds t3.medium]
-    LB --> WEB[web x2<br>nginx]
-    WEB --> API[api x2..5<br>HPA]
-    API --> PG[(postgres<br>disque EBS gp3)]
-    W[worker x2] --> PG
-    PROM[Prometheus + Grafana] -.métriques.-> API & W
+  subgraph SESSION[SESSION - payante, détruite après chaque essai]
+    LB[Load Balancer] --> WEB[web x2]
+    subgraph EKS[EKS 1.36 - 2 x t3.medium]
+      WEB --> API[api x2..5 HPA] --> PG[(postgres EBS gp3)]
+      W[worker x2] --> PG
+    end
+    J[Jenkins EC2 t3.medium<br>option]
   end
-  API -->|mission| Q1[[SQS missions]] --> W
-  W -->|plan| G[Gemma 4]
-  W -->|validation| Q2[[SQS notifications]] --> L1[Lambda notifications]
-  API & W -->|audit| DDB[(DynamoDB gardien-audit)]
-  EB[EventBridge] --> L3[Lambda expiration] & L4[Lambda rapport]
-  CW[Alarme CloudWatch<br>CPU nœuds, DLQ] --> SNS[SNS gardien-alertes] --> LI[Lambda incident]
-  LI --> DDB2[(DynamoDB incidents)] & S3R[(S3 rapports)]
-  J[Jenkins EC2] -->|images| ECR[(ECR)] --> EKS
-  J -->|kubectl set image| EKS
+  subgraph SOCLE[SOCLE - gratuit ou presque, gardé]
+    ECR[(ECR)]
+    Q[[SQS missions / notifications]]
+    DDB[(DynamoDB audit, incidents)]
+    S3[(S3 fichiers, rapports)]
+    L[5 Lambda + EventBridge]
+    SNS[SNS alertes]
+    B[Lambda budget<br>toutes les heures] --> SB[SNS budget] --> MAIL[emails Nouha + Ines]
+  end
+  API --> Q --> W
+  API & W --> DDB
+  J -->|images| ECR --> EKS
+  B -. compte ce qui tourne .-> SESSION
 ```
 
-## 0. Budget
+## 2. Choix des instances (selon les besoins de Gardien)
 
-| Ressource | Prix | 3 h de session |
+| Où | Choix | Pourquoi |
 | --- | --- | --- |
-| Cluster EKS (support standard) | 0,10 $/h | 0,30 $ |
-| 2 nœuds t3.medium | 2 × 0,0416 $/h | 0,25 $ |
-| Jenkins t3.medium | 0,0416 $/h | 0,13 $ |
-| Load Balancer | ≈ 0,025 $/h | 0,08 $ |
-| Disques EBS, ECR, Lambda, SQS, DynamoDB, S3 | quelques centimes | < 0,10 $ |
-| **Total** | **≈ 0,25 $/h** | **≈ 0,85 $** |
+| Nœuds EKS | **2 × t3.medium** (2 vCPU, 4 Go) | Gardien demande ≈ 1 Go (api 2→5 × 160 Mo, worker 2 × 192 Mo, web 2 × 32 Mo, postgres 256 Mo), Prometheus + Grafana ≈ 1,5 Go, système EKS ≈ 0,5 Go. 2 × 4 Go = 8 Go : de la marge pour le HPA. Un t3.medium accepte 17 pods (34 pour 2) ; un **t3.small** n'en accepte que 11 et n'a que 2 Go : trop juste avec le monitoring. Un t3.large coûterait le double pour rien. 2 nœuds = 2 zones : si une zone tombe, Gardien continue. |
+| Jenkins | **t3.medium**, disque 30 Go | Jenkins (Java) + `docker build` de 2 images + Trivy : 1,5 à 3 Go de mémoire pendant un build. Un t3.small manquerait de mémoire. 30 Go pour les images et la base Trivy. Option `--jenkins` : on ne le paie que quand on montre la CI/CD. |
+| Cluster EKS | version **1.36**, support **STANDARD** | 0,10 $/h. `upgrade_policy STANDARD` évite le support étendu (0,60 $/h). |
+| Réseau | sous-réseaux **publics, sans NAT Gateway** | Un NAT coûte 0,045 $/h + données : inutile ici (les nœuds ont une IP publique, sécurité par groupes de sécurité). |
+| Disques | **gp3** | moins cher que gp2 à taille égale. |
 
-**End Lab** arrête les EC2 (nœuds et Jenkins) mais **le cluster EKS et le Load Balancer continuent de coûter**.
-À la fin de chaque session de travail longue : `bash scripts/cleanup.sh`, puis tout recréer la fois suivante
-(Terraform le fait en 20 minutes). Plan conseillé : **session 1** essai complet + cleanup ; **session 2** démo et vidéo + cleanup.
+Les t3 sont « burstables » : au repos ils accumulent des crédits CPU. Un test de charge de 10 minutes ne coûte
+rien de plus en pratique.
 
-## 1. Avant la session (sur le PC)
+## 3. Alertes budget : un email tous les 5 $
 
-```powershell
-python lambdas/build.py                       # les 5 .zip des Lambda
-Copy-Item infra/terraform/aws/terraform.tfvars.exemple infra/terraform/aws/terraform.tfvars
-# remplir terraform.tfvars : interne_token (= celui du .env), acces_jenkins (votre IP/32)
+Le Learner Lab ne donne pas accès à AWS Budgets ni à Cost Explorer. Gardien a donc sa propre surveillance,
+dans le **socle** (elle tourne même quand la session est détruite) :
+
+1. La Lambda **`gardien-budget`** est lancée **toutes les heures** par EventBridge.
+2. Elle liste ce qui coûte dans le compte (clusters EKS, EC2 en marche, IP publiques, Load Balancers, disques EBS,
+   NAT, IP fixes) et applique les prix d'`us-east-1` pour obtenir un **coût par heure**.
+3. Elle ajoute ce coût à un total gardé dans DynamoDB (`gardien-budget`).
+4. Chaque fois que le total passe un palier de **5 $** (5, 10, 15…), elle envoie un email par SNS à
+   **nouha.bouti@univ-constantine2.dz** et **ines.bouali@univ-constantine2.dz** : montant, ce qui tourne,
+   heures restantes à ce rythme.
+5. **Rappel** : si des ressources payantes tournent depuis **4 h**, un email « Avez-vous oublié d'arrêter
+   la session ? » est envoyé (puis toutes les 4 h).
+
+**À faire une fois** (après le premier `aws-demarrer.sh`) :
+
+- Chacune ouvre l'email **« AWS Notification - Subscription Confirmation »** (regarder dans les spams) et clique
+  **Confirm subscription**. Sans ce clic, aucune alerte n'arrive.
+- Recaler l'estimation sur le chiffre officiel du Learner Lab (en haut de la page du lab : « Used $ … »),
+  par exemple s'il affiche 3,20 $ :
+
+  ```bash
+  bash scripts/aws-etat.sh --corriger 3.20
+  bash scripts/aws-etat.sh --test-email      # vérifie que les emails arrivent
+  ```
+
+À tout moment : `bash scripts/aws-etat.sh` affiche l'estimation, le coût actuel par heure et ce qui tourne.
+
+> C'est une **estimation** (± 10 %) : le transfert de données et les petites requêtes ne sont pas comptés. Le
+> chiffre officiel reste celui du Learner Lab ; on peut recaler avec `--corriger` quand on veut.
+> Adresses ou palier à changer : `infra/terraform/socle/terraform.tfvars` (copier `terraform.tfvars.exemple`).
+
+## 4. Préparer l'ordinateur (une seule fois)
+
+**Mac (Nouha)** :
+
+```bash
+brew install awscli terraform kubectl helm       # déjà fait si tu as lancé scripts/preparer-mac.sh
 ```
 
-## 2. Identifiants du Learner Lab
+Docker Desktop doit être lancé. Sur un Mac M1/M2/M3, les images sont construites pour processeur x86
+(`--platform linux/amd64`, les nœuds t3 sont des x86) : c'est automatique, juste un peu plus lent la première fois.
 
-**Start Lab** → **AWS Details** → **AWS CLI : Show** → copier le bloc dans `%USERPROFILE%\.aws\credentials`
-sous `[default]` (il change à chaque session). **Ne jamais le coller ailleurs** (chat, Git, capture).
+**Windows (Ines)** : AWS CLI (`winget install Amazon.AWSCLI`), Terraform, kubectl, Git (pour Git Bash). Helm est
+facultatif (seulement pour `--monitoring`).
 
-```powershell
-aws sts get-caller-identity          # doit afficher un rôle « voclabs »
+Le fichier **`.env`** est le même que pour les tests locaux (clé Gemma, `INTERNE_TOKEN`, emails…). Les scripts
+le lisent ; il n'est jamais envoyé sur GitHub ni écrit dans un fichier Terraform.
+
+## 5. À chaque essai
+
+### 5.1 Démarrer le Learner Lab et copier les identifiants
+
+1. AWS Academy → Learner Lab → **Start Lab**, attendre le point **vert**.
+2. **AWS Details** → **AWS CLI : Show** → copier tout le bloc `[default]`.
+3. Le coller dans `~/.aws/credentials` en **remplaçant** l'ancien (il change à chaque session) :
+   - Mac : `nano ~/.aws/credentials` (coller, puis Ctrl+O, Entrée, Ctrl+X)
+   - Windows : `notepad $env:USERPROFILE\.aws\credentials`
+4. Vérifier : `aws sts get-caller-identity` → un ARN avec `voclabs`.
+
+Ne jamais coller ces identifiants dans le chat, dans Git ou dans une capture d'écran.
+
+### 5.2 Lancer
+
+```bash
+cd ~/gardien                       # Windows : cd /c/projets/gardien dans Git Bash
+git pull
+bash scripts/aws-demarrer.sh       # options : --jenkins  --monitoring  --sans-build
 ```
 
-## 3. Étape 0 : état Terraform (une seule fois par compte)
+Le script fait tout, dans l'ordre :
 
-```powershell
-cd infra/terraform/etat
-terraform init
-terraform apply                      # bucket S3 versionné + table DynamoDB de verrous
-terraform output -raw backend_hcl | Out-File -Encoding ascii ..\aws\backend.hcl
-cd ..\..\..
+| Étape | Ce qui se passe | Durée |
+| --- | --- | --- |
+| 1 | vérifie les outils, les identifiants (refuse LocalStack), Docker, `.env` | secondes |
+| 2 | crée le bucket d'état et la table de verrous **si absents** (une fois par compte) | 1 min |
+| 3 | construit les 6 paquets Lambda si absents | 1 min |
+| 4 | `terraform apply` du **socle** (ne change rien s'il existe déjà) ; signale les emails non confirmés | 1 à 3 min |
+| 5 | construit et pousse les images dans **ECR**, version = commit Git (rien à faire si déjà poussées) | 0 à 10 min |
+| 6 | `terraform apply` de la **session** : EKS, nœuds (+ Jenkins) | ≈ 15 min |
+| 7 | configure kubectl dans `.aws-rendu/kubeconfig` (le contexte Minikube n'est pas touché), attend les nœuds | 1 min |
+| 8 | secrets depuis `.env`, overlay `k8s/overlays/aws` rempli (compte, version, adresse) dans une copie, `kubectl apply -k` | 3 min |
+| 9 | attend le **Load Balancer**, met son adresse dans `PUBLIC_URL` (QR codes) et dans les Lambda, teste `/api/sante` | 3 à 5 min |
+
+À la fin : l'adresse du site (ouverte automatiquement), le coût par heure et l'estimation du budget.
+
+En cas d'erreur : le message dit quoi faire, le journal complet est dans `.aws-rendu/`. **Relancer la même
+commande** reprend où ça s'est arrêté (Terraform ne recrée pas ce qui existe déjà).
+
+### 5.3 Tester sur AWS
+
+```bash
+export KUBECONFIG=$PWD/.aws-rendu/kubeconfig       # kubectl vers EKS dans ce terminal
+kubectl get pods -n gardien -o wide                # pods répartis sur les 2 nœuds
 ```
-
-## 4. Infrastructure (≈ 20 min)
-
-```powershell
-terraform -chdir=infra/terraform/aws init -backend-config=backend.hcl
-terraform -chdir=infra/terraform/aws plan
-terraform -chdir=infra/terraform/aws apply
-terraform -chdir=infra/terraform/aws output
-```
-
-Crée : VPC (2 sous-réseaux publics, sans NAT), cluster EKS + nœuds + modules (vpc-cni, coredns, kube-proxy,
-ebs-csi, metrics-server), 2 dépôts ECR, EC2 Jenkins, et le module `services` (SQS, DynamoDB, S3, 5 Lambda,
-EventBridge, SNS, alarmes) — **le même module que celui testé sur LocalStack**.
-
-## 5. kubectl vers EKS
-
-```powershell
-aws eks update-kubeconfig --name gardien-eks --region us-east-1
-kubectl get nodes                    # 2 nœuds Ready
-```
-
-## 6. Jenkins
-
-1. Ouvrir l'adresse de la sortie `jenkins.adresse` (attendre 5 min après l'apply : l'image se construit).
-2. Mot de passe initial : commande `jenkins.mot_de_passe` (clé `labsuser.pem` téléchargée depuis *AWS Details*).
-3. **Install suggested plugins**, créer le compte.
-4. **Manage Jenkins → Credentials** : ajouter un *Username with password* (votre login GitHub + un *token* GitHub
-   en lecture seule sur le dépôt privé).
-5. **New Item** `gardien` → Pipeline → *Pipeline script from SCM* → Git →
-   `https://github.com/nouha-bouti/gardien.git` + ces identifiants → Script Path `Jenkinsfile`.
-6. **Build Now** une première fois (Jenkins découvre alors les paramètres du Jenkinsfile ; ce build n°1 est en `local`).
-   Puis **Build with Parameters** → `CIBLE = aws`. Ce build (n°2) pousse les images `:2` dans ECR,
-   puis s'arrête proprement (« premier déploiement : voir DEPLOIEMENT.md »).
-
-## 7. Premier déploiement Kubernetes (une fois)
-
-Dans `k8s/overlays/aws/kustomization.yaml` : remplacer `COMPTE` (3 fois) par la sortie `compte`,
-et `newTag: "1"` (2 fois) par le **numéro du build Jenkins** qui a poussé les images (ex. `"2"`).
-
-```powershell
-kubectl apply -f k8s/base/namespace.yaml
-kubectl create secret generic gardien-secrets -n gardien --from-env-file=.env
-$mdp = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
-kubectl create secret generic gardien-db -n gardien --from-literal=POSTGRES_PASSWORD=$mdp
-kubectl apply -k k8s/overlays/aws
-kubectl get pods -n gardien -w                       # tout Running / Ready
-kubectl get svc web -n gardien                       # EXTERNAL-IP = adresse du Load Balancer
-```
-
-Puis :
-
-1. Mettre l'adresse dans `k8s/overlays/aws/kustomization.yaml` (`ADRESSE-DU-LB`) et `kubectl apply -k k8s/overlays/aws`.
-2. Mettre la même adresse dans `terraform.tfvars` (`adresse_lb = "..."`) et relancer
-   `terraform -chdir=infra/terraform/aws apply` : les Lambda connaissent maintenant l'API.
-3. `git commit` + `git push` de l'overlay (le n° de compte n'est pas un secret).
-
-À partir de là, chaque **Build with Parameters → aws** : tests → images → Trivy → ECR → `kubectl set image`
-→ attente du rolling update → **retour arrière automatique** si un pod ne démarre pas → test de `/api/sante`.
-
-## 8. Monitoring sur EKS
-
-```powershell
-kubectl create namespace monitoring
-$g = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 16 | ForEach-Object { [char]$_ })
-kubectl create secret generic grafana-admin -n monitoring --from-literal=admin-user=admin --from-literal=admin-password=$g
-helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n monitoring -f k8s/monitoring/values.yaml --wait
-kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/prometheusrule.yaml
-kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
-```
-
-Grafana reste privé (port-forward) : rien de plus n'est ouvert sur Internet.
-
-## 9. Tester sur AWS
 
 | Test | Commande | Attendu |
 | --- | --- | --- |
-| Application | `http://<LB>` | Tableau de bord, mission, QR code |
-| Audit | `aws dynamodb scan --table-name gardien-audit --max-items 5` | Décisions |
-| Chaîne d'incident | `aws sns publish --topic-arn <sortie services.alertes> --message "CPU 92 %"` | — |
-| Incident | `aws dynamodb scan --table-name gardien-incidents` | Une ligne + rapport dans `s3://gardien-rapports-<compte>` |
-| Vraie alarme | `.\scripts\test-charge.ps1` 10 min | Alarme `gardien-cpu-noeuds-eleve` → incident |
-| HPA | `kubectl get hpa -n gardien -w` | 2 → 5 copies de l'api |
+| Application | l'adresse `http://…elb.amazonaws.com` | tableau de bord, mission, QR code |
+| Audit | `aws dynamodb scan --table-name gardien-audit --max-items 5` | les décisions |
+| Chaîne d'incident | `aws sns publish --topic-arn $(terraform -chdir=infra/terraform/socle output -raw topic_alertes) --message "CPU 92 %"` | — |
+| Incident | `aws dynamodb scan --table-name gardien-incidents` | une ligne + un rapport dans `s3://gardien-rapports-<compte>` |
+| HPA | `bash scripts/test-charge.sh --aws` puis `kubectl get hpa -n gardien -w` | 2 → 5 copies de l'api |
+| Vraie alarme | laisser la charge 10 min | alarme `gardien-cpu-noeuds-eleve` → incident |
+| Budget | `bash scripts/aws-etat.sh` | ≈ 0,22 $/h pendant la session |
 
-## 10. Tout supprimer (obligatoire en fin de session)
+Arrêter la charge : `bash scripts/test-charge.sh --arreter --aws`.
+
+### 5.4 Arrêter (obligatoire, à chaque fois)
 
 ```bash
-bash scripts/cleanup.sh          # Git Bash : namespaces k8s (Load Balancer, disques) puis terraform destroy
-bash scripts/cleanup.sh --tout   # à la toute fin du projet : aussi le bucket d'état
+bash scripts/aws-arreter.sh
 ```
 
-Le script vérifie à la fin qu'il ne reste ni cluster, ni EC2, ni disque, ni Load Balancer.
+Supprime d'abord ce que Kubernetes a créé (Load Balancer, disque EBS : Terraform ne les connaît pas), puis
+`terraform destroy` de la **session**. Le socle reste. À la fin, le script affiche ce qui pourrait encore coûter :
+tout doit être à 0.
 
-## Sécurité : à retenir
+Ensuite seulement : **End Lab**.
 
-- Aucune clé AWS dans Git, dans Jenkins ou dans le cluster : tout passe par **LabRole**.
-- `.env`, `terraform.tfvars`, `backend.hcl` et les `*.tfstate` sont ignorés par Git.
-- Les secrets Kubernetes sont créés depuis `.env` ou tirés au hasard, jamais écrits dans un YAML.
-- Jenkins n'a que les droits « mettre à jour les images » dans le namespace `gardien` (`jenkins-rbac.yaml`).
-- Jenkins et SSH limités à votre IP (`acces_jenkins`). Grafana et Prometheus ne sont pas exposés.
+> **Important** : quand le minuteur du Learner Lab arrive à 0 (ou avec End Lab), AWS arrête les EC2 mais
+> **pas le cluster EKS ni le Load Balancer**, qui continuent de coûter ≈ 3 $ par jour. Toujours lancer
+> `aws-arreter.sh` avant. Si vous oubliez, l'email de rappel (4 h) vous le dira : Start Lab, copier les
+> identifiants, `bash scripts/aws-arreter.sh`.
+
+## 6. Jenkins sur AWS (option `--jenkins`)
+
+```bash
+export GITHUB_TOKEN=ghp_...        # seulement si le dépôt GitHub est PRIVÉ (jeton « lecture seule », voir plus bas)
+bash scripts/aws-demarrer.sh --jenkins
+bash scripts/aws-etat.sh --jenkins # adresse + mot de passe admin (ne pas faire de capture d'écran)
+```
+
+Jenkins démarre **déjà configuré** (Configuration as Code, aucun assistant, aucun clic) :
+
+- utilisateur `admin` avec un mot de passe tiré au hasard par Terraform ;
+- le job **`gardien`** existe déjà, branché sur `https://github.com/nouha-bouti/gardien.git` (branche `main`) ;
+- droits AWS par `LabInstanceProfile` (LabRole) : aucune clé dans Jenkins ;
+- port 8080 ouvert **seulement pour votre IP** (détectée par le script).
+
+Comptez 5 à 8 minutes après la fin du script pour que Jenkins soit prêt (installation de Docker et des plugins).
+Puis : job `gardien` → **Build with Parameters** → `CIBLE = aws`. Le pipeline teste, construit, scanne (Trivy),
+pousse dans ECR (version `numéro-commit`) et met à jour les pods dans EKS, avec retour arrière si ça échoue.
+
+**Jeton GitHub** (dépôt privé seulement) : GitHub → Settings → Developer settings → Fine-grained tokens →
+dépôt `gardien`, permission *Contents : Read-only*. Le mettre seulement dans `export GITHUB_TOKEN=…` dans le
+terminal : jamais dans un fichier du projet.
+
+## 7. Monitoring sur EKS (option `--monitoring`)
+
+```bash
+bash scripts/aws-demarrer.sh --monitoring
+export KUBECONFIG=$PWD/.aws-rendu/kubeconfig
+kubectl port-forward -n monitoring svc/monitoring-grafana 3001:80          # http://localhost:3001
+kubectl get secret grafana-admin -n monitoring -o jsonpath='{.data.admin-password}' | base64 --decode
+```
+
+Grafana et Prometheus ne sont pas exposés sur Internet (port-forward seulement). Port 3001 car le 3000 est
+souvent pris par un autre projet.
+
+## 8. Fin du projet : tout supprimer
+
+```bash
+bash scripts/cleanup.sh            # session + socle (images ECR, données, Lambda, alertes budget)
+bash scripts/cleanup.sh --tout     # + le bucket d'état et la table de verrous
+```
+
+Le script demande de taper `oui`, puis vérifie qu'il ne reste rien de payant.
+
+## 9. Dépannage
+
+| Problème | Solution |
+| --- | --- |
+| `pas d'identifiants AWS valides` / `ExpiredToken` | Start Lab, recopier le bloc `[default]` dans `~/.aws/credentials` (il change à chaque session) |
+| `ce sont les identifiants de LocalStack` | `unset AWS_PROFILE` (ou fermer le terminal), puis relancer |
+| `Error acquiring the state lock` | une autre commande Terraform tourne (ou a été coupée) : attendre, ou `terraform -chdir=infra/terraform/session force-unlock <ID>` |
+| `terraform destroy` échoue (VPC encore utilisé) | relancer `bash scripts/aws-arreter.sh` 2 minutes plus tard (le Load Balancer met du temps à partir) |
+| Pods `ImagePullBackOff` | relancer `aws-demarrer.sh` sans `--sans-build` (image absente de ECR) |
+| Pods `Pending` | `kubectl describe pod …` : souvent pas assez de place → ne pas lancer `--monitoring` avec 2 nœuds déjà chargés, ou attendre le HPA |
+| Mac M1 : `exec format error` dans un pod | image construite sans `--platform linux/amd64` (le script le fait : ne pas pousser d'image à la main) |
+| Pas d'email de budget | confirmer l'abonnement (spams), puis `bash scripts/aws-etat.sh --test-email` |
+| Jenkins ne répond pas | attendre 8 min ; votre IP a changé ? relancer `aws-demarrer.sh --jenkins` (met à jour l'accès) |
+
+## 10. Sécurité : à retenir
+
+- **LabRole** partout : cluster EKS, nœuds, Lambda, EC2 Jenkins (`LabInstanceProfile`). Aucune clé AWS dans
+  Git, dans Jenkins ou dans le cluster.
+- `.env`, `terraform.tfvars`, `*.tfstate` et `.aws-rendu/` sont ignorés par Git. Les secrets passent à Terraform
+  par des variables d'environnement (`TF_VAR_…`), et à Kubernetes par des Secrets créés au lancement.
+- L'état Terraform est dans S3 (chiffré, versionné) avec un verrou DynamoDB : Ines et Nouha ne peuvent pas
+  lancer `apply` en même temps sur le même compte.
+- Jenkins n'a que le droit « mettre à jour les images » dans le namespace `gardien` (`jenkins-rbac.yaml`), son
+  port n'est ouvert qu'à votre IP, son mot de passe est aléatoire.
 - ECR : versions immuables et scan à l'envoi ; Trivy bloque le pipeline si faille critique corrigeable.
+- Grafana et Prometheus ne sont pas exposés.

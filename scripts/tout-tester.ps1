@@ -133,8 +133,16 @@ if (Faire 4) {
     Etape "Minikube (Kubernetes v1.35.0, 2 CPU, 4 Go)"
     minikube status *> $null
     if ($LASTEXITCODE -ne 0) {
-        minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0
-        if ($LASTEXITCODE -ne 0) { Echec "minikube start" }
+        minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0 2>&1 | Tee-Object -Variable sortieMinikube
+        if ($LASTEXITCODE -ne 0) {
+            # Un ancien cluster dans une autre version (ex. v1.37.0) ne peut pas être rétrogradé : on le recrée
+            if (($sortieMinikube | Out-String) -match "K8S_DOWNGRADE_UNSUPPORTED") {
+                Avert "ancien cluster Minikube dans une autre version de Kubernetes : suppression et recréation en v1.35.0"
+                minikube delete
+                minikube start --driver=docker --cpus=2 --memory=4096 --kubernetes-version=v1.35.0
+            }
+            if ($LASTEXITCODE -ne 0) { Echec "minikube start" }
+        }
     }
     kubectl config use-context minikube | Out-Null
 

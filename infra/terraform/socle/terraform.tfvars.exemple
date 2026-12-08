@@ -1,0 +1,11 @@
+# Facultatif : scripts/aws-demarrer.sh fournit déjà interne_token (depuis .env).
+# Copiez en terraform.tfvars (ignoré par Git) pour changer les valeurs par défaut.
+
+# Qui reçoit un email tous les 5 $ consommés (confirmer l'abonnement dans l'email « AWS Notification »)
+emails_budget = ["nouha.bouti@univ-constantine2.dz", "ines.bouali@univ-constantine2.dz"]
+
+# Dollars déjà consommés avant la première installation (panneau du Learner Lab : « Used $ »)
+deja_depense = 0
+
+# Emails de validation des Lambda : console (logs CloudWatch) ou smtp (Gmail, mot de passe d'application)
+email_mode = "console"

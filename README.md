@@ -27,7 +27,7 @@ Le montant d'une commande est calculé par notre code à partir des prix de la b
 | **Docker** | Images `gardien-backend` (api + worker) et `gardien-web` (nginx + pages) |
 | **Kubernetes** (Kustomize) | `k8s/base` + overlays `local` (Minikube) et `aws` (EKS) : sondes, HPA, rolling update |
 | **Jenkins** | `Jenkinsfile` : tests → images → scan Trivy → ECR → EKS, retour arrière automatique |
-| **Terraform** | `infra/terraform` : état S3 + verrou, VPC, EKS, ECR, Jenkins, SQS, DynamoDB, S3, 5 Lambda, SNS, alarmes |
+| **Terraform** | `infra/terraform` en 2 couches : **socle** gardé (VPC, ECR, SQS, DynamoDB, S3, Lambda, SNS, alertes budget) et **session** détruite après chaque essai (EKS, nœuds, Jenkins) ; état dans S3 + verrou |
 | **Prometheus + Grafana** | Métriques de l'api et du worker, 3 règles d'alerte |
 | **LocalStack** | Le « faux AWS » du PC : DynamoDB, S3, SNS, Lambda, et Terraform testé à 0 $ |
 | **AWS** | EKS, EC2, ECR, EBS, ELB, SQS, DynamoDB, S3, Lambda, EventBridge, SNS, CloudWatch — avec **LabRole** seulement |
@@ -43,14 +43,23 @@ docker compose up --build -d
 ```
 
 Ouvrir http://localhost:8080. Tout le reste (Terraform sur LocalStack, Jenkins, Minikube, Grafana) :
-**[GUIDE-LOCAL.md](GUIDE-LOCAL.md)**.
+**[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (Windows) et **[GUIDE-MAC.md](GUIDE-MAC.md)** (Mac).
+
+## Sur AWS (Learner Lab, 50 $)
+
+```bash
+bash scripts/aws-demarrer.sh      # crée la partie payante (EKS) et déploie Gardien, ≈ 25 min
+bash scripts/aws-arreter.sh       # à la fin de CHAQUE essai : la détruit, garde le socle gratuit
+```
+
+Un email est envoyé à chaque tranche de 5 $ consommés. Détails : **[DEPLOIEMENT.md](DEPLOIEMENT.md)**.
 
 ## Tests
 
 ```powershell
 pip install -r backend/requirements-dev.txt
 python -m pytest backend/tests -q      # gardien, API, worker, audit, métriques (base PostgreSQL de test)
-python -m pytest lambdas/tests -q      # les 5 Lambda (faux AWS avec moto)
+python -m pytest lambdas/tests -q      # les 6 Lambda (faux AWS avec moto)
 ```
 
 ## Organisation du dépôt
@@ -61,10 +70,10 @@ python -m pytest lambdas/tests -q      # les 5 Lambda (faux AWS avec moto)
 | `frontend/` | `index.html`, `telephone.html` (page du QR code), `nginx.conf`, `Dockerfile` |
 | `lambdas/` | Une fonction par dossier (notifications, import_catalogue, expiration, rapport, incident), `commun/outils.py`, `build.py` |
 | `k8s/` | `base/`, `overlays/local`, `overlays/aws`, `monitoring/` |
-| `infra/terraform/` | `etat/`, `modules/services/`, `local/` (LocalStack), `aws/` (EKS, ECR, Jenkins) |
+| `infra/terraform/` | `etat/`, `modules/services/`, `local/` (LocalStack), `socle/` (AWS, gardé), `session/` (AWS, EKS + Jenkins, détruit après chaque essai) |
 | `ci/` | Image de tests, image et compose de Jenkins |
 | `local/` | LocalStack (`init.sh`), ElasticMQ, Lambda locales |
-| `scripts/` | Déployer, tester, Terraform local, nettoyer (PC et AWS) |
+| `scripts/` | Local : `tout-tester.ps1` / `tout-tester-mac.sh`. AWS : `aws-demarrer.sh`, `aws-arreter.sh`, `aws-etat.sh`, `cleanup.sh` |
 | `Jenkinsfile` | Le pipeline CI/CD |
 
 ## Le modèle

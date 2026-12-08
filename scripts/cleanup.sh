@@ -31,20 +31,14 @@ if aws s3api head-bucket --bucket "$ETAT_BUCKET" > /dev/null 2>&1; then
 else
   avert "pas de bucket d'état : socle déjà supprimé ?"
 fi
+etape "3. Buckets S3 de Gardien (créés avec l'AWS CLI)"
+supprimer_bucket "$BUCKET_FICHIERS"
+supprimer_bucket "$BUCKET_RAPPORTS"
 
 if [ "$TOUT" = "--tout" ]; then
-  etape "3. État Terraform (bucket S3 versionné + table de verrous)"
-  if aws s3api head-bucket --bucket "$ETAT_BUCKET" > /dev/null 2>&1; then
-    # Bucket versionné : il faut supprimer toutes les versions avant le bucket
-    for genre in Versions DeleteMarkers; do
-      aws s3api list-object-versions --bucket "$ETAT_BUCKET" \
-        --query "{Objects: $genre[].{Key:Key,VersionId:VersionId}}" --output json > "$RENDU/versions.json"
-      grep -q '"Key"' "$RENDU/versions.json" && aws s3api delete-objects --bucket "$ETAT_BUCKET" --delete "file://$RENDU/versions.json" > /dev/null
-    done
-    aws s3api delete-bucket --bucket "$ETAT_BUCKET" && ok "bucket $ETAT_BUCKET supprimé"
-  fi
+  etape "4. État Terraform (bucket S3 versionné + table de verrous)"
+  supprimer_bucket "$ETAT_BUCKET"
   aws dynamodb delete-table --table-name "$TABLE_VERROUS" > /dev/null 2>&1 && ok "table $TABLE_VERROUS supprimée"
-  rm -rf infra/terraform/etat/terraform.tfstate* infra/terraform/etat/.terraform
 fi
 
 titre "VÉRIFICATION"

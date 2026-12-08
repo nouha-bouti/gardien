@@ -70,7 +70,7 @@ python -m pytest lambdas/tests -q      # les 6 Lambda (faux AWS avec moto)
 | `frontend/` | `index.html`, `telephone.html` (page du QR code), `nginx.conf`, `Dockerfile` |
 | `lambdas/` | Une fonction par dossier (notifications, import_catalogue, expiration, rapport, incident), `commun/outils.py`, `build.py` |
 | `k8s/` | `base/`, `overlays/local`, `overlays/aws`, `monitoring/` |
-| `infra/terraform/` | `etat/`, `modules/services/`, `local/` (LocalStack), `socle/` (AWS, gardé), `session/` (AWS, EKS + Jenkins, détruit après chaque essai) |
+| `infra/terraform/` | `modules/services/`, `local/` (LocalStack), `socle/` (AWS, gardé), `session/` (AWS, EKS + Jenkins, détruit après chaque essai) |
 | `ci/` | Image de tests, image et compose de Jenkins |
 | `local/` | LocalStack (`init.sh`), ElasticMQ, Lambda locales |
 | `scripts/` | Local : `tout-tester.ps1` / `tout-tester-mac.sh`. AWS : `aws-demarrer.sh`, `aws-arreter.sh`, `aws-etat.sh`, `cleanup.sh` |

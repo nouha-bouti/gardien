@@ -14,11 +14,15 @@ output "table_incidents" {
 }
 
 output "bucket_fichiers" {
-  value = aws_s3_bucket.b["fichiers"].id
+  value = local.buckets.fichiers
 }
 
 output "bucket_rapports" {
-  value = aws_s3_bucket.b["rapports"].id
+  value = local.buckets.rapports
+}
+
+output "lambda_import_arn" {
+  value = aws_lambda_function.f["import_catalogue"].arn
 }
 
 output "topic_alertes" {

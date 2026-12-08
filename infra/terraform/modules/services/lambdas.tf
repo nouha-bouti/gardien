@@ -21,7 +21,7 @@ locals {
       API_URL          = var.api_url
       EMAIL_MODE       = var.email_mode
       EMAIL_EXPEDITEUR = var.email_expediteur
-      FICHIERS_BUCKET  = aws_s3_bucket.b["fichiers"].id
+      FICHIERS_BUCKET  = local.buckets.fichiers
     } : k => v if v != "" },
     { INTERNE_TOKEN = var.interne_token },
     { for k, v in { EMAIL_MOT_DE_PASSE = var.email_mot_de_passe } : k => v if var.email_mode == "smtp" },
@@ -30,7 +30,7 @@ locals {
   env_propre = {
     incident = {
       INCIDENTS_TABLE = aws_dynamodb_table.incidents.name
-      RAPPORTS_BUCKET = aws_s3_bucket.b["rapports"].id
+      RAPPORTS_BUCKET = local.buckets.rapports
     }
   }
 }
@@ -74,10 +74,12 @@ resource "aws_lambda_permission" "s3_import" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.f["import_catalogue"].function_name
   principal     = "s3.amazonaws.com"
-  source_arn    = aws_s3_bucket.b["fichiers"].arn
+  source_arn    = "arn:aws:s3:::${local.buckets.fichiers}"
 }
 
+# Sur AWS (creer_buckets = false) : posée par scripts/aws-demarrer.sh avec l'AWS CLI
 resource "aws_s3_bucket_notification" "import" {
+  count  = var.creer_buckets ? 1 : 0
   bucket = aws_s3_bucket.b["fichiers"].id
   lambda_function {
     lambda_function_arn = aws_lambda_function.f["import_catalogue"].arn
@@ -86,6 +88,11 @@ resource "aws_s3_bucket_notification" "import" {
     filter_suffix       = ".csv"
   }
   depends_on = [aws_lambda_permission.s3_import]
+}
+
+moved {
+  from = aws_s3_bucket_notification.import
+  to   = aws_s3_bucket_notification.import[0]
 }
 
 # Amazon EventBridge : expiration toutes les heures, rapport chaque soir à 19 h (Algérie = UTC+1)

@@ -166,7 +166,7 @@ L'ancien Terraform (EC2 + RDS + CloudFront + Cognito + GitHub Actions) est **sup
 
 | Dossier | Rôle | Où on le teste |
 | --- | --- | --- |
-| `infra/terraform/etat/` | Étape 0 : bucket S3 versionné (état) + table DynamoDB (verrou) | AWS (une fois) |
+| *(scripts/aws-demarrer.sh)* | Bucket S3 versionné (état) + table DynamoDB (verrou) + buckets fichiers/rapports, créés avec l'AWS CLI (le Learner Lab interdit une lecture faite par `aws_s3_bucket`) | AWS (une fois) |
 | `infra/terraform/modules/services/` | SQS + DLQ, DynamoDB audit et incidents, S3 fichiers et rapports, **5 Lambda**, EventBridge, SNS, alarmes | **LocalStack** et AWS |
 | `infra/terraform/local/` | Appelle le module avec les adresses de LocalStack (noms `gardien-tf-*`) | **LocalStack** |
 | `infra/terraform/socle/` | **Gardé** entre les essais (≈ 0,50 $/mois) : VPC (2 sous-réseaux publics, sans NAT), **ECR**, le module services, **surveillance du budget** (Lambda `gardien-budget`, email tous les 5 $) | AWS |
@@ -223,5 +223,9 @@ Guides : **[GUIDE-LOCAL.md](GUIDE-LOCAL.md)** (tout en local, phases A à G) et 
 | Jenkins : assistant + création du job à la main | **Configuration as Code** : admin + mot de passe aléatoire, job `gardien` déjà créé | Jenkins est recréé à chaque session |
 | Images en `latest`/numéro de build | Version = **commit Git** (script) ou `build-commit` (Jenkins), construites en **linux/amd64** | ECR immuable ; Mac Apple Silicon → nœuds x86 |
 | Overlay `aws` à remplir à la main | Rempli automatiquement dans `.aws-rendu/` (compte, version, adresse du LB) | Rien à modifier ni à commiter |
+
+Buckets S3 : le Learner Lab interdit `s3:GetBucketObjectLockConfiguration` (règle SCP), que la ressource
+Terraform `aws_s3_bucket` lit toujours. Sur AWS, les buckets sont donc créés par le script avec l'AWS CLI
+(`creer_buckets = false`) ; sur LocalStack, Terraform les crée comme avant.
 
 LabRole est écrit et utilisé dans tous les fichiers concernés (`data "aws_iam_role" "lab"`, `LabInstanceProfile`).

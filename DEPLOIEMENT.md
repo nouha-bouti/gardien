@@ -23,9 +23,16 @@ L'infrastructure Terraform est coupée en deux, pour ne payer que pendant les es
 
 | Couche | Dossier | Contenu | Coût | Durée de vie |
 | --- | --- | --- | --- | --- |
-| **État** | `infra/terraform/etat` | bucket S3 de l'état Terraform + table DynamoDB de verrous | ≈ 0 $ | tout le projet |
+| **État** | créé par le script (AWS CLI) | bucket S3 versionné de l'état Terraform + table DynamoDB de verrous | ≈ 0 $ | tout le projet |
 | **Socle** | `infra/terraform/socle` | VPC + 2 sous-réseaux publics (sans NAT), dépôts **ECR**, files **SQS**, tables **DynamoDB**, buckets **S3**, 5 **Lambda** métier, **EventBridge**, **SNS**, alarme DLQ, **surveillance du budget** | ≈ 0,50 $ par mois | tout le projet |
 | **Session** | `infra/terraform/session` | cluster **EKS**, 2 nœuds **t3.medium**, modules EKS (ebs-csi, metrics-server…), alarme CPU, **EC2 Jenkins** (option) + ce que Kubernetes crée : **Load Balancer**, disque **EBS** de PostgreSQL | ≈ 0,22 $/h (0,27 $/h avec Jenkins) | créée au début de l'essai, **détruite à la fin** |
+
+> **Buckets S3 créés avec l'AWS CLI.** Le Learner Lab a une règle d'organisation (SCP) qui interdit
+> `s3:GetBucketObjectLockConfiguration`. La ressource Terraform `aws_s3_bucket` lit toujours ce réglage et
+> échoue (`AccessDenied … explicit deny in a service control policy`). `aws-demarrer.sh` crée donc les 3 buckets
+> (état, fichiers, rapports : privés, chiffrés, état versionné, rapports effacés après 90 jours) et la notification
+> S3 → Lambda avec l'AWS CLI ; Terraform n'utilise que leurs noms (`creer_buckets = false` dans le socle). Sur
+> LocalStack, Terraform les crée lui-même comme avant.
 
 La session lit les sorties du socle (VPC, sous-réseaux, topic SNS) avec `terraform_remote_state` : on peut la
 détruire et la recréer autant de fois qu'on veut sans toucher au socle. Les images Docker restent dans ECR :
@@ -145,7 +152,7 @@ Le script fait tout, dans l'ordre :
 | Étape | Ce qui se passe | Durée |
 | --- | --- | --- |
 | 1 | vérifie les outils, les identifiants (refuse LocalStack), Docker, `.env` | secondes |
-| 2 | crée le bucket d'état et la table de verrous **si absents** (une fois par compte) | 1 min |
+| 2 | crée **si absents** le bucket d'état, la table de verrous et les buckets fichiers et rapports (AWS CLI) | 1 min |
 | 3 | construit les 6 paquets Lambda si absents | 1 min |
 | 4 | `terraform apply` du **socle** (ne change rien s'il existe déjà) ; signale les emails non confirmés | 1 à 3 min |
 | 5 | construit et pousse les images dans **ECR**, version = commit Git (rien à faire si déjà poussées) | 0 à 10 min |
@@ -244,6 +251,7 @@ Le script demande de taper `oui`, puis vérifie qu'il ne reste rien de payant.
 | Problème | Solution |
 | --- | --- |
 | `pas d'identifiants AWS valides` / `ExpiredToken` | Start Lab, recopier le bloc `[default]` dans `~/.aws/credentials` (il change à chaque session) |
+| `AccessDenied … s3:Get… explicit deny in a service control policy` | règle du Learner Lab : ne pas créer de bucket S3 avec Terraform (le script le fait avec l'AWS CLI) |
 | `ce sont les identifiants de LocalStack` | `unset AWS_PROFILE` (ou fermer le terminal), puis relancer |
 | `Error acquiring the state lock` | une autre commande Terraform tourne (ou a été coupée) : attendre, ou `terraform -chdir=infra/terraform/session force-unlock <ID>` |
 | `terraform destroy` échoue (VPC encore utilisé) | relancer `bash scripts/aws-arreter.sh` 2 minutes plus tard (le Load Balancer met du temps à partir) |

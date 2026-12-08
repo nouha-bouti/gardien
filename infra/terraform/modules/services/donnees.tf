@@ -36,9 +36,17 @@ resource "aws_dynamodb_table" "incidents" {
 
 # fichiers : CSV de catalogue déposés (-> Lambda import_catalogue), PDF du soir, QR codes
 # rapports : rapports JSON des incidents
+# Sur AWS (Learner Lab) : creer_buckets = false, ils sont créés par scripts/aws-demarrer.sh (voir variables.tf)
+locals {
+  buckets = {
+    fichiers = "${var.projet}-fichiers-${var.suffixe_buckets}"
+    rapports = "${var.projet}-rapports-${var.suffixe_buckets}"
+  }
+}
+
 resource "aws_s3_bucket" "b" {
-  for_each      = toset(["fichiers", "rapports"])
-  bucket        = "${var.projet}-${each.key}-${var.suffixe_buckets}"
+  for_each      = var.creer_buckets ? local.buckets : {}
+  bucket        = each.value
   force_destroy = true
 }
 
@@ -60,6 +68,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "b" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "rapports" {
+  count  = var.creer_buckets ? 1 : 0
   bucket = aws_s3_bucket.b["rapports"].id
   rule {
     id     = "effacer-apres-90-jours"
@@ -67,4 +76,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "rapports" {
     filter {}
     expiration { days = 90 }
   }
+}
+
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.rapports
+  to   = aws_s3_bucket_lifecycle_configuration.rapports[0]
 }

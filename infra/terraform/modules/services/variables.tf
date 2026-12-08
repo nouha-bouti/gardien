@@ -63,3 +63,14 @@ variable "planifications" {
   type        = bool
   default     = true
 }
+
+variable "creer_buckets" {
+  description = <<-EOT
+    true  : Terraform crée les 2 buckets S3 et leur notification (LocalStack).
+    false : ils sont créés par scripts/aws-demarrer.sh avec l'AWS CLI (Learner Lab) : une règle de
+            l'organisation (SCP) interdit s3:GetBucketObjectLockConfiguration, que la ressource
+            aws_s3_bucket lit à chaque fois. Terraform utilise alors seulement leurs noms.
+  EOT
+  type        = bool
+  default     = true
+}

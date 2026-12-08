@@ -46,3 +46,8 @@ output "adresse_lb" {
   description = "Adresse du Load Balancer connue des Lambda (vide quand aucune session ne tourne)"
   value       = var.adresse_lb
 }
+
+output "lambda_import_arn" {
+  description = "Lambda appelée quand un CSV « magasin-*.csv » arrive dans le bucket fichiers"
+  value       = module.services.lambda_import_arn
+}

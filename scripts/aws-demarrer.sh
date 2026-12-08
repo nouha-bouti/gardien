@@ -47,16 +47,13 @@ verifier_identite
 charger_env_terraform
 ok ".env lu (secrets passés à Terraform par variables d'environnement, jamais écrits)"
 
-# --- 2. État Terraform (une seule fois par compte) -------------------------------------------
-etape "2/9  État Terraform : bucket S3 $ETAT_BUCKET + table $TABLE_VERROUS"
-if aws s3api head-bucket --bucket "$ETAT_BUCKET" > /dev/null 2>&1 \
-   && aws dynamodb describe-table --table-name "$TABLE_VERROUS" > /dev/null 2>&1; then
-  ok "déjà créés"
-else
-  tf etat init -input=false > "$RENDU/init-etat.log" 2>&1 || { tail -20 "$RENDU/init-etat.log"; echec "terraform init (etat)"; }
-  essayer tf etat apply -auto-approve -input=false || echec "création du bucket d'état"
-  ok "bucket et table créés (étape faite une seule fois)"
-fi
+# --- 2. État Terraform + buckets S3 (AWS CLI, voir aws-commun.sh) ----------------------------------
+etape "2/9  État Terraform (bucket $ETAT_BUCKET + table $TABLE_VERROUS) et buckets S3 de Gardien"
+bucket_pret "$ETAT_BUCKET" versionne
+table_verrous_prete
+bucket_pret "$BUCKET_FICHIERS"
+bucket_pret "$BUCKET_RAPPORTS" non 90
+ok "bucket d'état, table de verrous, buckets fichiers et rapports prêts"
 
 # --- 3. Paquets des Lambda ---------------------------------------------------------------------
 etape "3/9  Paquets des Lambda (lambdas/build)"
@@ -77,6 +74,11 @@ essayer tf socle apply -auto-approve -input=false > "$RENDU/socle.log" 2>&1 \
   || { tail -30 "$RENDU/socle.log"; echec "terraform apply (socle). Journal complet : .aws-rendu/socle.log"; }
 grep -E "^Apply complete" "$RENDU/socle.log" | tail -1
 REGISTRE=$(tf socle output -raw registre_ecr)
+# CSV « magasin-*.csv » déposé dans le bucket fichiers -> Lambda import_catalogue
+IMPORT_ARN=$(tf socle output -raw lambda_import_arn)
+aws s3api put-bucket-notification-configuration --bucket "$BUCKET_FICHIERS" --notification-configuration \
+  "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$IMPORT_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"magasin-\"},{\"Name\":\"suffix\",\"Value\":\".csv\"}]}}}]}" \
+  > /dev/null 2>&1 && ok "S3 → Lambda import_catalogue branché" || avert "notification S3 → import_catalogue non posée (le reste marche)"
 TOPIC_BUDGET=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$PROJET-budget')].TopicArn | [0]" --output text)
 if [ -n "$TOPIC_BUDGET" ] && [ "$TOPIC_BUDGET" != "None" ]; then
   ATTENTE=$(aws sns list-subscriptions-by-topic --topic-arn "$TOPIC_BUDGET" \

@@ -58,7 +58,10 @@ ok "bucket d'état, table de verrous, buckets fichiers et rapports prêts"
 # --- 3. Paquets des Lambda ---------------------------------------------------------------------
 etape "3/9  Paquets des Lambda (lambdas/build)"
 MANQUE=0
-for f in notifications import_catalogue expiration rapport incident budget; do [ -f "lambdas/build/$f.zip" ] || MANQUE=1; done
+for f in notifications import_catalogue expiration rapport incident budget; do
+  # paquet absent, ou code modifié depuis (git pull) : on reconstruit
+  if [ ! -f "lambdas/build/$f.zip" ] || [ -n "$(find "lambdas/$f" lambdas/commun -name '*.py' -newer "lambdas/build/$f.zip" 2> /dev/null)" ]; then MANQUE=1; fi
+done
 if [ "$MANQUE" -eq 1 ]; then
   essayer "$PY" lambdas/build.py || echec "construction des Lambda ($PY lambdas/build.py)"
 fi
@@ -79,17 +82,17 @@ IMPORT_ARN=$(tf socle output -raw lambda_import_arn)
 aws s3api put-bucket-notification-configuration --bucket "$BUCKET_FICHIERS" --notification-configuration \
   "{\"LambdaFunctionConfigurations\":[{\"LambdaFunctionArn\":\"$IMPORT_ARN\",\"Events\":[\"s3:ObjectCreated:*\"],\"Filter\":{\"Key\":{\"FilterRules\":[{\"Name\":\"prefix\",\"Value\":\"magasin-\"},{\"Name\":\"suffix\",\"Value\":\".csv\"}]}}}]}" \
   > /dev/null 2>&1 && ok "S3 → Lambda import_catalogue branché" || avert "notification S3 → import_catalogue non posée (le reste marche)"
-TOPIC_BUDGET=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$PROJET-budget')].TopicArn | [0]" --output text)
-if [ -n "$TOPIC_BUDGET" ] && [ "$TOPIC_BUDGET" != "None" ]; then
-  ATTENTE=$(aws sns list-subscriptions-by-topic --topic-arn "$TOPIC_BUDGET" \
+for t in budget validations; do
+  TOPIC=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$PROJET-$t')].TopicArn | [0]" --output text)
+  [ -n "$TOPIC" ] && [ "$TOPIC" != "None" ] || continue
+  ATTENTE=$(aws sns list-subscriptions-by-topic --topic-arn "$TOPIC" \
             --query "Subscriptions[?SubscriptionArn=='PendingConfirmation'].Endpoint" --output text)
   if [ -n "$ATTENTE" ]; then
-    avert "Alertes budget : ces adresses doivent cliquer « Confirm subscription » dans l'email d'AWS"
-    avert "(regarder aussi dans les SPAMS) : $ATTENTE"
+    avert "Emails « $t » : cliquer « Confirm subscription » dans l'email d'AWS (regarder aussi les SPAMS) : $ATTENTE"
   else
-    ok "alertes budget (email tous les 5 \$) : abonnements confirmés"
+    ok "emails « $t » : abonnements confirmés"
   fi
-fi
+done
 
 # --- 5. Images Docker dans ECR -----------------------------------------------------------------
 etape "5/9  Images Docker → Amazon ECR ($REGISTRE)"
@@ -145,6 +148,8 @@ kubectl get nodes -o custom-columns=NOEUD:.metadata.name,TYPE:.metadata.labels.n
 # --- 8. Application Gardien ---------------------------------------------------------------------
 etape "8/9  Application Gardien (namespace $NAMESPACE)"
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+DEJA_DEPLOYE=0
+kubectl get deployment api -n "$NAMESPACE" > /dev/null 2>&1 && DEJA_DEPLOYE=1
 
 # Secret de l'application à partir du .env (sans les réglages propres au PC : *_ENDPOINT, PUBLIC_URL)
 grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env | tr -d '\r' | grep -v -E '^(SQS_ENDPOINT|DYNAMODB_ENDPOINT|AWS_ENDPOINT_URL|PUBLIC_URL)=' > "$RENDU/env-aws"
@@ -163,6 +168,8 @@ rm -rf "$RENDU/k8s" && cp -R k8s "$RENDU/k8s"
 sed -i.bak -e "s/COMPTE/$COMPTE/g" -e "s/\"VERSION\"/\"$VERSION\"/g" -e "s/ADRESSE-DU-LB/${LB:-ADRESSE-DU-LB}/g" \
   "$RENDU/k8s/overlays/aws/kustomization.yaml" && rm -f "$RENDU/k8s/overlays/aws/kustomization.yaml.bak"
 kubectl apply -k "$RENDU/k8s/overlays/aws" > /dev/null || echec "kubectl apply -k (overlay aws)"
+# Relance : l'api et le worker relisent le .env (Secret) seulement au démarrage
+[ "$DEJA_DEPLOYE" -eq 1 ] && kubectl rollout restart deployment/api deployment/worker -n "$NAMESPACE" > /dev/null && ok "api et worker redémarrés (nouveau .env)"
 for objet in statefulset/postgres deployment/api deployment/worker deployment/web; do
   kubectl rollout status "$objet" -n "$NAMESPACE" --timeout=420s > /dev/null \
     || { kubectl get pods -n "$NAMESPACE"; echec "$objet n'est pas prêt. Diagnostic : export KUBECONFIG=$KUBECONFIG ; kubectl describe pod -n $NAMESPACE <nom>"; }

@@ -28,6 +28,9 @@ locals {
   )
 
   env_propre = {
+    notifications = { for k, v in {
+      TOPIC_VALIDATIONS = try(aws_sns_topic.validations[0].arn, "")
+    } : k => v if v != "" }
     incident = {
       INCIDENTS_TABLE = aws_dynamodb_table.incidents.name
       RAPPORTS_BUCKET = local.buckets.rapports

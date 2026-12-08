@@ -228,4 +228,8 @@ Buckets S3 : le Learner Lab interdit `s3:GetBucketObjectLockConfiguration` (règ
 Terraform `aws_s3_bucket` lit toujours. Sur AWS, les buckets sont donc créés par le script avec l'AWS CLI
 (`creer_buckets = false`) ; sur LocalStack, Terraform les crée comme avant.
 
+Emails de validation : depuis le Learner Lab, la connexion SMTP vers Gmail est coupée (`Connection unexpectedly
+closed`). La Lambda notifications essaie le port 587, puis 465, puis envoie par **Amazon SNS** (topic
+`gardien-validations`, abonné : `EMAIL_MANAGER`) un email texte avec le lien de validation. `EMAIL_MODE=sns` force SNS.
+
 LabRole est écrit et utilisé dans tous les fichiers concernés (`data "aws_iam_role" "lab"`, `LabInstanceProfile`).

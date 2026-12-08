@@ -89,3 +89,9 @@ variable "email_incidents" {
   type        = string
   default     = ""
 }
+
+variable "email_manager" {
+  description = "EMAIL_MANAGER du .env (passé par scripts/aws-demarrer.sh) : reçoit les validations par SNS si Gmail est injoignable"
+  type        = string
+  default     = ""
+}

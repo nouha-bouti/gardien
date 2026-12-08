@@ -258,6 +258,7 @@ Le script demande de taper `oui`, puis vérifie qu'il ne reste rien de payant.
 | Pods `ImagePullBackOff` | relancer `aws-demarrer.sh` sans `--sans-build` (image absente de ECR) |
 | Pods `Pending` | `kubectl describe pod …` : souvent pas assez de place → ne pas lancer `--monitoring` avec 2 nœuds déjà chargés, ou attendre le HPA |
 | Mac M1 : `exec format error` dans un pod | image construite sans `--platform linux/amd64` (le script le fait : ne pas pousser d'image à la main) |
+| Email de validation : `Connection unexpectedly closed` dans `aws logs tail /aws/lambda/gardien-notifications` | le réseau du Learner Lab coupe la connexion vers Gmail : la Lambda bascule seule sur **Amazon SNS** (email texte avec le lien de validation). Le validateur (`EMAIL_MANAGER`) doit confirmer l'abonnement « gardien-validations » une fois |
 | Pas d'email de budget | confirmer l'abonnement (spams), puis `bash scripts/aws-etat.sh --test-email` |
 | Jenkins ne répond pas | attendre 8 min ; votre IP a changé ? relancer `aws-demarrer.sh --jenkins` (met à jour l'accès) |
 

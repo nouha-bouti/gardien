@@ -74,3 +74,9 @@ variable "creer_buckets" {
   type        = bool
   default     = true
 }
+
+variable "email_validation" {
+  description = "Validateur (EMAIL_MANAGER) : abonné au topic SNS « validations », secours quand Gmail est injoignable. Vide = pas de topic."
+  type        = string
+  default     = ""
+}

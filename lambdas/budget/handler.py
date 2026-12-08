@@ -171,7 +171,9 @@ def abonnes_confirmes():
 
 def publier(sujet, message):
     if TOPIC:
-        boto3.client("sns").publish(TopicArn=TOPIC, Subject=sujet[:100], Message=message)
+        import unicodedata  # SNS : sujet en ASCII seulement (pas d'accents)
+        sujet_sns = unicodedata.normalize("NFKD", sujet).encode("ascii", "ignore").decode()[:99]
+        boto3.client("sns").publish(TopicArn=TOPIC, Subject=sujet_sns, Message=message)
     print(json.dumps({"sujet": sujet}))
 
 

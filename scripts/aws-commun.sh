@@ -168,7 +168,8 @@ charger_env_terraform() {
   TF_VAR_email_mode=${mode:-console}
   TF_VAR_email_expediteur=$(valeur_env EMAIL_EXPEDITEUR)
   TF_VAR_email_mot_de_passe=$(valeur_env EMAIL_MOT_DE_PASSE)
-  export TF_VAR_interne_token TF_VAR_email_mode TF_VAR_email_expediteur TF_VAR_email_mot_de_passe
+  TF_VAR_email_manager=$(valeur_env EMAIL_MANAGER)
+  export TF_VAR_email_manager TF_VAR_interne_token TF_VAR_email_mode TF_VAR_email_expediteur TF_VAR_email_mot_de_passe
 }
 
 # Le cluster de la session existe-t-il ?

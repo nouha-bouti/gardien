@@ -62,3 +62,17 @@ resource "aws_cloudwatch_metric_alarm" "a" {
   alarm_actions       = [aws_sns_topic.alertes.arn]
   ok_actions          = [aws_sns_topic.alertes.arn]
 }
+
+# Emails de validation par Amazon SNS : secours quand Gmail (SMTP) est injoignable depuis AWS
+# (Learner Lab). Le validateur doit confirmer l'abonnement (email « Subscription Confirmation »).
+resource "aws_sns_topic" "validations" {
+  count = var.email_validation != "" ? 1 : 0
+  name  = "${var.projet}-validations"
+}
+
+resource "aws_sns_topic_subscription" "validation" {
+  count     = var.email_validation != "" ? 1 : 0
+  topic_arn = aws_sns_topic.validations[0].arn
+  protocol  = "email"
+  endpoint  = var.email_validation
+}

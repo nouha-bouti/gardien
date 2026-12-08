@@ -50,6 +50,7 @@ module "services" {
   email_expediteur   = var.email_expediteur
   email_mot_de_passe = var.email_mot_de_passe
   email_alertes      = var.email_incidents
+  email_validation   = var.email_manager
   # Buckets S3 créés par scripts/aws-demarrer.sh (AWS CLI) : le Learner Lab interdit
   # s3:GetBucketObjectLockConfiguration, lu par la ressource Terraform aws_s3_bucket.
   creer_buckets = false

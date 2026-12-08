@@ -13,7 +13,9 @@ import urllib.request
 from functools import lru_cache
 
 API_URL = os.getenv("API_URL", "http://localhost:8000/api").rstrip("/")
-EMAIL_MODE = os.getenv("EMAIL_MODE", "ses")  # ses, smtp ou console
+EMAIL_MODE = os.getenv("EMAIL_MODE", "ses")  # ses, smtp, sns ou console
+# Sujet SNS : AWS n'accepte que de l'ASCII (pas d'accents)
+TOPIC_VALIDATIONS = os.getenv("TOPIC_VALIDATIONS", "")
 
 
 @lru_cache
@@ -49,18 +51,57 @@ def expediteur():
     return secret("EMAIL_EXPEDITEUR")
 
 
+def sujet_ascii(texte):
+    import unicodedata
+
+    texte = unicodedata.normalize("NFKD", texte).encode("ascii", "ignore").decode()
+    return " ".join(texte.split())[:99] or "Gardien"
+
+
+def envoyer_sns(message):
+    """Email texte par Amazon SNS (topic « validations », le validateur a confirmé son abonnement).
+    Pas d'image : le lien de validation est dans le texte (il s'ouvre d'un clic sur le téléphone)."""
+    import boto3
+
+    corps = message.get_body(preferencelist=("plain",)).get_content()
+    boto3.client("sns").publish(TopicArn=TOPIC_VALIDATIONS, Subject=sujet_ascii(message["Subject"]), Message=corps)
+    return f"Email envoyé à {message['To']} (Amazon SNS)"
+
+
+def envoyer_smtp(message):
+    hote, port = os.getenv("SMTP_HOST", "smtp.gmail.com"), int(os.getenv("SMTP_PORT", "587"))
+    mot_de_passe = secret("EMAIL_MOT_DE_PASSE").replace(" ", "")
+    try:
+        with smtplib.SMTP(hote, port, timeout=15) as s:
+            s.starttls()
+            s.login(expediteur(), mot_de_passe)
+            s.send_message(message)
+    except (smtplib.SMTPServerDisconnected, OSError) as erreur:
+        if isinstance(erreur, smtplib.SMTPAuthenticationError):
+            raise
+        print(f"[email] port {port} injoignable ({erreur}) : essai en SSL sur le port 465")
+        with smtplib.SMTP_SSL(hote, 465, timeout=15) as s:
+            s.login(expediteur(), mot_de_passe)
+            s.send_message(message)
+    return f"Email envoyé à {message['To']}"
+
+
 def envoyer_email(message):
     """Envoie un email.message.EmailMessage (From et To déjà remplis)."""
     if EMAIL_MODE == "console":
         print(f"[email] (console) À {message['To']} : {message['Subject']}")
         return f"Email simulé pour {message['To']}"
+    if EMAIL_MODE == "sns":
+        return envoyer_sns(message)
     if EMAIL_MODE == "smtp":  # Gmail, si SES n'est pas disponible sur le compte
-        with smtplib.SMTP(os.getenv("SMTP_HOST", "smtp.gmail.com"), int(os.getenv("SMTP_PORT", "587")),
-                          timeout=20) as s:
-            s.starttls()
-            s.login(expediteur(), secret("EMAIL_MOT_DE_PASSE").replace(" ", ""))
-            s.send_message(message)
-        return f"Email envoyé à {message['To']}"
+        try:
+            return envoyer_smtp(message)
+        except Exception as erreur:  # noqa: BLE001  (mot de passe refusé, ou connexion coupée)
+            # Learner Lab : la connexion vers Gmail peut être coupée par le réseau d'AWS
+            if not TOPIC_VALIDATIONS:
+                raise
+            print(f"[email] Gmail injoignable ({erreur}) : envoi par Amazon SNS")
+            return envoyer_sns(message)
 
     import boto3
 

@@ -47,7 +47,7 @@ def construire(d, png):
     msg.set_content(
         f"Bonjour,\n\nL'agent Gardien ({d.get('magasin', '')}) a besoin de votre accord pour : "
         f"{d['titre']} ({da(d.get('montant'))}).\nRaison du contrôle : {d.get('regle', '')}\n\n"
-        f"Scannez le QR code ou ouvrez ce lien : {d['lien']}\n\nGardien")
+        f"Scannez le QR code ou ouvrez ce lien sur votre téléphone pour accepter ou refuser :\n{d['lien']}\n\nGardien")
     msg.add_alternative(f"""\
 <div style="font-family:Arial,sans-serif;max-width:440px;margin:auto;padding:24px;color:#14161B;text-align:center">
   <p style="font-size:13px;color:#6B7280;margin:0 0 12px">{escape(d.get('magasin', ''))}</p>

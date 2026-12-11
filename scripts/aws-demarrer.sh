@@ -216,7 +216,10 @@ if [ "$MONITORING" -eq 1 ]; then
         --from-literal=admin-password="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)" > /dev/null
     fi
     essayer helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack \
-      -n monitoring -f k8s/monitoring/values.yaml --wait --timeout 15m > "$RENDU/monitoring.log" 2>&1 \
+      -n monitoring -f k8s/monitoring/values.yaml \
+      --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.storageClassName=gp3 \
+      --set grafana.persistence.storageClassName=gp3 \
+      --wait --timeout 15m > "$RENDU/monitoring.log" 2>&1 \
       && kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/prometheusrule.yaml > /dev/null \
       && ok "Prometheus + Grafana installés" || avert "monitoring non installé (.aws-rendu/monitoring.log) : l'application marche quand même"
   else

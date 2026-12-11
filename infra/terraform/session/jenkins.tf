@@ -51,6 +51,19 @@ resource "aws_security_group" "jenkins" {
   }
 }
 
+# Jenkins doit joindre l'API du cluster : avec l'accès privé activé, l'adresse de l'API
+# pointe vers des IP privées protégées par le groupe de sécurité du cluster (port 443).
+resource "aws_security_group_rule" "jenkins_vers_eks" {
+  count                    = var.avec_jenkins ? 1 : 0
+  type                     = "ingress"
+  from_port                = 443
+  to_port                  = 443
+  protocol                 = "tcp"
+  security_group_id        = aws_eks_cluster.c.vpc_config[0].cluster_security_group_id
+  source_security_group_id = aws_security_group.jenkins[0].id
+  description              = "Jenkins vers l'API du cluster EKS"
+}
+
 resource "aws_instance" "jenkins" {
   count                  = var.avec_jenkins ? 1 : 0
   ami                    = data.aws_ami.al2023.id

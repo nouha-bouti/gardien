@@ -1,7 +1,7 @@
 # Le « sommaire » de Gardien pour Kubernetes : commun à Minikube et à EKS.
 # Ne pas l'appliquer seul : passer par un overlay.
 #   kubectl apply -k k8s/overlays/local     (Minikube)
-#   kubectl apply -k k8s/overlays/aws       (Amazon EKS)
+#   kubectl apply -k k8s/overlays/aws       (Amazon EKS, après k8s/overlays/aws-plateforme)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

@@ -1,49 +1,50 @@
 #!/bin/bash
 # Lance Gardien sur AWS (Learner Lab) en UNE commande. Mac (Terminal) ou Windows (Git Bash).
 #
-#   bash scripts/aws-demarrer.sh                  socle (si besoin) + session EKS + application
-#   bash scripts/aws-demarrer.sh --jenkins        + EC2 Jenkins configuré automatiquement
+#   bash scripts/aws-demarrer.sh                  socle (si besoin) + session EKS + Jenkins ; c'est JENKINS qui
+#                                                 teste, construit et déploie l'application, puis la redéploie
+#                                                 à chaque push sur la branche Git en cours (vérifiée toutes les 2 min)
 #   bash scripts/aws-demarrer.sh --monitoring     + Prometheus et Grafana dans EKS
-#   bash scripts/aws-demarrer.sh --sans-build     réutilise les dernières images déjà dans ECR
 #
 # APRÈS CHAQUE ESSAI :  bash scripts/aws-arreter.sh   (détruit la session, garde le socle gratuit)
 #
 # Deux couches Terraform :
 #   SOCLE   (infra/terraform/socle)   : VPC, ECR, SQS, DynamoDB, S3, Lambda, SNS, alertes budget.
 #                                       Créé une fois, gardé entre les essais : quelques centimes par mois.
-#   SESSION (infra/terraform/session) : cluster EKS, 2 nœuds t3.medium, Jenkins (option), Load Balancer.
-#                                       ≈ 0,22 $/h (0,27 $/h avec Jenkins) : créée au début de l'essai,
-#                                       détruite à la fin.
+#   SESSION (infra/terraform/session) : cluster EKS, 2 nœuds t3.medium, EC2 Jenkins, Load Balancer.
+#                                       ≈ 0,27 $/h : créée au début de l'essai, détruite à la fin.
+#
+# Qui déploie l'application ? JENKINS, toujours.
+#   Ce script crée l'infrastructure (Terraform) et prépare la PLATEFORME dans EKS (namespace, Secrets du .env,
+#   StorageClass, droits de Jenkins), puis lance le premier build Jenkins et attend :
+#   Jenkins fait tests -> images -> Trivy -> ECR -> déploiement EKS. Ensuite, chaque push relance Jenkins tout seul.
 #
 # Learner Lab : tout utilise le rôle LabRole (LabInstanceProfile pour les EC2). Aucune clé AWS dans Git.
 # Prérequis : Learner Lab démarré (point vert), identifiants copiés dans ~/.aws/credentials,
-#             Docker Desktop lancé, fichier .env rempli (le même que pour les tests locaux).
+#             fichier .env rempli (le même que pour les tests locaux),
+#             branche Git en cours poussée sur GitHub (Jenkins lit le code sur GitHub). Docker n'est pas nécessaire.
 set -uo pipefail
 source "$(dirname "$0")/aws-commun.sh"
 cd "$RACINE"
 
-JENKINS=false
 MONITORING=0
-BUILD=1
 while [ $# -gt 0 ]; do
   case "$1" in
-    --jenkins) JENKINS=true ;;
     --monitoring) MONITORING=1 ;;
-    --sans-build) BUILD=0 ;;
-    *) echo "Option inconnue : $1 (options : --jenkins, --monitoring, --sans-build)"; exit 2 ;;
+    --jenkins|--sans-build) avert "option $1 inutile : Jenkins est toujours créé, c'est lui qui construit et déploie" ;;
+    *) echo "Option inconnue : $1 (option : --monitoring)"; exit 2 ;;
   esac
   shift
 done
 DEBUT=$(date +%s)
 
 titre "GARDIEN SUR AWS (Learner Lab, région $REGION)"
-echo "Durée : 20 à 30 minutes (le cluster EKS seul prend ≈ 12 minutes)."
+echo "Durée : 40 à 50 minutes (cluster EKS ≈ 12 minutes, premier build Jenkins 15 à 20 minutes)."
 
 # --- 1. Vérifications ----------------------------------------------------------------------
-etape "1/9  Outils, identifiants du Learner Lab, Docker, .env"
-verifier_outils aws terraform kubectl
+etape "1/9  Outils, identifiants du Learner Lab, .env"
+verifier_outils aws terraform kubectl git
 verifier_identite
-[ "$BUILD" -eq 1 ] && { docker version > /dev/null 2>&1 || echec "Docker ne répond pas : lance Docker Desktop (Mac : open -a Docker)"; }
 charger_env_terraform
 ok ".env lu (secrets passés à Terraform par variables d'environnement, jamais écrits)"
 
@@ -76,7 +77,6 @@ export TF_VAR_adresse_lb
 essayer tf socle apply -auto-approve -input=false > "$RENDU/socle.log" 2>&1 \
   || { tail -30 "$RENDU/socle.log"; echec "terraform apply (socle). Journal complet : .aws-rendu/socle.log"; }
 grep -E "^Apply complete" "$RENDU/socle.log" | tail -1
-REGISTRE=$(tf socle output -raw registre_ecr)
 # CSV « magasin-*.csv » déposé dans le bucket fichiers -> Lambda import_catalogue
 IMPORT_ARN=$(tf socle output -raw lambda_import_arn)
 aws s3api put-bucket-notification-configuration --bucket "$BUCKET_FICHIERS" --notification-configuration \
@@ -94,46 +94,31 @@ for t in budget validations; do
   fi
 done
 
-# --- 5. Images Docker dans ECR -----------------------------------------------------------------
-etape "5/9  Images Docker → Amazon ECR ($REGISTRE)"
-if [ "$BUILD" -eq 1 ]; then
-  if git rev-parse --short HEAD > /dev/null 2>&1; then
-    VERSION=$(git rev-parse --short HEAD)
-    [ -n "$(git status --porcelain -- backend frontend 2> /dev/null)" ] && VERSION="$VERSION-$(date +%m%d%H%M)"
+# --- 5. Branche Git suivie par Jenkins -----------------------------------------------------------
+etape "5/9  Branche Git que Jenkins va surveiller (il lit le code sur GitHub, pas sur ce PC)"
+BRANCHE=$(git rev-parse --abbrev-ref HEAD 2> /dev/null || echo main)
+[ -n "$BRANCHE" ] && [ "$BRANCHE" != "HEAD" ] || BRANCHE=main
+if LIGNE=$(git ls-remote --heads origin "$BRANCHE" 2> /dev/null); then
+  [ -n "$LIGNE" ] || echec "la branche $BRANCHE n'est pas sur GitHub (Jenkins lit GitHub) : git push -u origin $BRANCHE"
+  DISTANT=${LIGNE%%[[:space:]]*}
+  if [ "$DISTANT" = "$(git rev-parse HEAD)" ]; then
+    ok "Jenkins suivra la branche $BRANCHE (à jour sur GitHub)"
   else
-    VERSION="v$(date +%Y%m%d%H%M)"
+    avert "Jenkins construira le dernier commit POUSSÉ de $BRANCHE (${DISTANT:0:7}), pas ton code local : git push"
   fi
-  essayer sh -c "aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRE > /dev/null" \
-    || echec "connexion à ECR"
-  for paire in "gardien-backend:backend" "gardien-web:frontend"; do
-    image=${paire%%:*}; dossier=${paire##*:}
-    if aws ecr describe-images --repository-name "$image" --image-ids imageTag="$VERSION" > /dev/null 2>&1; then
-      ok "$image:$VERSION déjà dans ECR"
-      continue
-    fi
-    # Les nœuds EKS sont des t3 (processeur x86) : sur un Mac M1/M2/M3 on construit quand même en amd64
-    echo "Construction de $image:$VERSION (linux/amd64, quelques minutes la première fois)..."
-    essayer docker build --platform linux/amd64 -t "$REGISTRE/$image:$VERSION" "./$dossier" > "$RENDU/build-$image.log" 2>&1 \
-      || { tail -30 "$RENDU/build-$image.log"; echec "construction de $image"; }
-    essayer docker push -q "$REGISTRE/$image:$VERSION" > /dev/null || echec "envoi de $image dans ECR"
-    ok "$image:$VERSION envoyée"
-  done
 else
-  VERSION=$(aws ecr describe-images --repository-name gardien-backend \
-            --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text 2> /dev/null)
-  [ -n "$VERSION" ] && [ "$VERSION" != "None" ] || echec "aucune image dans ECR : relance sans --sans-build"
-  ok "réutilisation de la version $VERSION"
+  avert "branche $BRANCHE non vérifiée sur GitHub (git ls-remote a échoué) : Jenkins la suivra quand même"
 fi
 
 # --- 6. Couche SESSION ---------------------------------------------------------------------------
-etape "6/9  Couche SESSION : EKS + nœuds$( [ "$JENKINS" = true ] && echo ' + Jenkins') (≈ 15 minutes)"
+etape "6/9  Couche SESSION : EKS + nœuds + Jenkins (≈ 15 minutes)"
 tf_init session
 MON_IP=$(curl -fsS --max-time 10 https://checkip.amazonaws.com 2> /dev/null | tr -d '[:space:]')
 if [ -n "$MON_IP" ]; then ACCES="$MON_IP/32"; else ACCES="0.0.0.0/0"; avert "IP publique inconnue : Jenkins ouvert à tous (mot de passe quand même)"; fi
-[ "$JENKINS" = true ] && [ -z "${GITHUB_TOKEN:-}" ] && avert "GITHUB_TOKEN vide : Jenkins ne pourra lire le dépôt que s'il est PUBLIC (voir DEPLOIEMENT.md)"
+[ -z "${GITHUB_TOKEN:-}" ] && avert "GITHUB_TOKEN vide : Jenkins ne pourra lire le dépôt que s'il est PUBLIC (voir DEPLOIEMENT.md)"
 export TF_VAR_github_token="${GITHUB_TOKEN:-}"
 essayer tf session apply -auto-approve -input=false \
-  -var "etat_bucket=$ETAT_BUCKET" -var "avec_jenkins=$JENKINS" -var "acces_jenkins=$ACCES" \
+  -var "etat_bucket=$ETAT_BUCKET" -var "avec_jenkins=true" -var "acces_jenkins=$ACCES" -var "branche_git=$BRANCHE" \
   > "$RENDU/session.log" 2>&1 \
   || { tail -30 "$RENDU/session.log"; echec "terraform apply (session). Journal complet : .aws-rendu/session.log
   Relancer la même commande reprend là où ça s'est arrêté."; }
@@ -146,10 +131,13 @@ kubectl wait --for=condition=Ready nodes --all --timeout=600s > /dev/null || ech
 kubectl get nodes -o custom-columns=NOEUD:.metadata.name,TYPE:.metadata.labels.node\\.kubernetes\\.io/instance-type,ZONE:.metadata.labels.topology\\.kubernetes\\.io/zone
 
 # --- 8. Application Gardien ---------------------------------------------------------------------
-etape "8/9  Application Gardien (namespace $NAMESPACE)"
+etape "8/9  Application Gardien (namespace $NAMESPACE) : déployée par Jenkins"
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
 DEJA_DEPLOYE=0
 kubectl get deployment api -n "$NAMESPACE" > /dev/null 2>&1 && DEJA_DEPLOYE=1
+
+# Plateforme (droits d'administrateur) : namespace, StorageClass gp3, droits de Jenkins
+kubectl apply -k k8s/overlays/aws-plateforme > /dev/null || echec "kubectl apply -k (overlay aws-plateforme)"
 
 # Secret de l'application à partir du .env (sans les réglages propres au PC : *_ENDPOINT, PUBLIC_URL)
 grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env | tr -d '\r' | grep -v -E '^(SQS_ENDPOINT|DYNAMODB_ENDPOINT|AWS_ENDPOINT_URL|PUBLIC_URL)=' > "$RENDU/env-aws"
@@ -160,14 +148,75 @@ if ! kubectl get secret gardien-db -n "$NAMESPACE" > /dev/null 2>&1; then
   MDP=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)
   kubectl create secret generic gardien-db -n "$NAMESPACE" --from-literal=POSTGRES_PASSWORD="$MDP" > /dev/null
 fi
-ok "secrets créés (jamais dans Git)"
+ok "plateforme prête : namespace, StorageClass gp3, droits de Jenkins, secrets (jamais dans Git)"
 
-# Overlay aws rempli dans une copie (.aws-rendu/k8s) : k8s/ ne change pas, rien à commiter
-LB=$(kubectl get svc web -n "$NAMESPACE" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2> /dev/null || true)
-rm -rf "$RENDU/k8s" && cp -R k8s "$RENDU/k8s"
-sed -i.bak -e "s/COMPTE/$COMPTE/g" -e "s/\"VERSION\"/\"$VERSION\"/g" -e "s/ADRESSE-DU-LB/${LB:-ADRESSE-DU-LB}/g" \
-  "$RENDU/k8s/overlays/aws/kustomization.yaml" && rm -f "$RENDU/k8s/overlays/aws/kustomization.yaml.bak"
-kubectl apply -k "$RENDU/k8s/overlays/aws" > /dev/null || echec "kubectl apply -k (overlay aws)"
+# ---- L'application est déployée par JENKINS (premier build lancé ici, les suivants à chaque push) ----
+URL_JENKINS=$(tf session output -raw jenkins_adresse 2> /dev/null)
+MDP_JENKINS=$(tf session output -raw jenkins_mot_de_passe 2> /dev/null)
+[ -n "$URL_JENKINS" ] && [ -n "$MDP_JENKINS" ] || echec "adresse ou mot de passe de Jenkins introuvable (terraform output, couche session)"
+COOKIES="$RENDU/jenkins-cookies"
+# API de Jenkins (-g : les [ ] des URL ne sont pas des motifs de curl)
+jenkins_api() { curl -fsS -g --max-time 20 -u "admin:$MDP_JENKINS" -b "$COOKIES" -c "$COOKIES" "$@"; }
+jenkins_lancer() {
+  local rep crumb champ
+  rm -f "$COOKIES"
+  rep=$(jenkins_api "$URL_JENKINS/crumbIssuer/api/json") || return 1
+  crumb=$(printf '%s' "$rep" | sed -n 's/.*"crumb" *: *"\([^"]*\)".*/\1/p')
+  champ=$(printf '%s' "$rep" | sed -n 's/.*"crumbRequestField" *: *"\([^"]*\)".*/\1/p')
+  [ -n "$crumb" ] && [ -n "$champ" ] || return 1
+  # job déjà paramétré (builds précédents) : buildWithParameters ; tout premier build : build
+  jenkins_api -X POST -H "$champ: $crumb" "$URL_JENKINS/job/gardien/buildWithParameters?CIBLE=aws" > /dev/null 2>&1 \
+    || jenkins_api -X POST -H "$champ: $crumb" "$URL_JENKINS/job/gardien/build" > /dev/null
+}
+
+echo "Attente de Jenkins ($URL_JENKINS) : installation sur l'EC2, 5 à 10 minutes..."
+for i in $(seq 1 90); do
+  jenkins_api "$URL_JENKINS/job/gardien/api/json?tree=name" > /dev/null 2>&1 && break
+  sleep 10
+done
+jenkins_api "$URL_JENKINS/job/gardien/api/json?tree=name" > /dev/null 2>&1 \
+  || echec "Jenkins ne répond pas sur $URL_JENKINS (ton IP a changé ? relance la même commande)"
+ok "Jenkins prêt, job gardien présent"
+
+if [ "$DEJA_DEPLOYE" -eq 1 ]; then
+  # Jenkins neuf (aucun build) : un premier build active la surveillance de Git (triggers du Jenkinsfile)
+  if jenkins_api "$URL_JENKINS/job/gardien/api/json?tree=lastBuild[number]" 2> /dev/null | grep -q -E '"lastBuild" *: *null'; then
+    jenkins_lancer && ok "premier build Jenkins lancé (il active la surveillance de Git) : $URL_JENKINS/job/gardien/"
+  fi
+  ok "application déjà dans EKS : Jenkins la redéploiera à chaque push"
+else
+  echo "Premier déploiement par Jenkins : tests -> images -> Trivy -> ECR -> EKS (15 à 20 minutes)."
+  echo "Suivre le build en direct : $URL_JENKINS/job/gardien/   (mot de passe : bash scripts/aws-etat.sh --jenkins)"
+  DECLENCHE="" ESSAIS=0 DERNIER="" DEBUT_ATTENTE=$(date +%s)
+  while ! kubectl get deployment api -n "$NAMESPACE" > /dev/null 2>&1; do
+    [ $(( $(date +%s) - DEBUT_ATTENTE )) -lt 2700 ] \
+      || echec "Jenkins n'a pas déployé Gardien en 45 minutes. Journal : $URL_JENKINS/job/gardien/lastBuild/console"
+    ETAT=$(jenkins_api "$URL_JENKINS/job/gardien/api/json?tree=inQueue,lastBuild[number,building,result]" 2> /dev/null || true)
+    NUM=$(printf '%s' "$ETAT" | sed -n 's/.*"number" *: *\([0-9]*\).*/\1/p'); NUM=${NUM:-0}
+    RES=$(printf '%s' "$ETAT" | sed -n 's/.*"result" *: *"\([A-Z_]*\)".*/\1/p')
+    if [ -n "$ETAT" ] && ! printf '%s' "$ETAT" | grep -q -E '"(inQueue|building)" *: *true'; then
+      if [ -z "$DECLENCHE" ]; then
+        # Jenkins ne fait rien : on lance le build (une seule fois)
+        if jenkins_lancer; then
+          DECLENCHE=$NUM
+          ok "build Jenkins lancé"
+        else
+          ESSAIS=$((ESSAIS + 1))
+          [ "$ESSAIS" -lt 5 ] || echec "impossible de lancer le build Jenkins : ouvre $URL_JENKINS/job/gardien/ et clique « Build Now »"
+        fi
+      elif [ "$NUM" -gt "$DECLENCHE" ]; then
+        kubectl get deployment api -n "$NAMESPACE" > /dev/null 2>&1 && continue   # déployé entre-temps
+        echec "le build Jenkins n°$NUM est terminé (${RES:-?}) sans déployer Gardien. Journal : $URL_JENKINS/job/gardien/$NUM/console"
+      fi
+    elif [ "$NUM" != "$DERNIER" ] && printf '%s' "$ETAT" | grep -q -E '"building" *: *true'; then
+      DERNIER=$NUM
+      echo "  build n°$NUM en cours : $URL_JENKINS/job/gardien/$NUM/console"
+    fi
+    sleep 15
+  done
+  ok "Jenkins a créé l'application dans EKS"
+fi
+rm -f "$COOKIES"
 # Relance : l'api et le worker relisent le .env (Secret) seulement au démarrage
 [ "$DEJA_DEPLOYE" -eq 1 ] && kubectl rollout restart deployment/api deployment/worker -n "$NAMESPACE" > /dev/null && ok "api et worker redémarrés (nouveau .env)"
 for objet in statefulset/postgres deployment/api deployment/worker deployment/web; do
@@ -175,6 +224,8 @@ for objet in statefulset/postgres deployment/api deployment/worker deployment/we
     || { kubectl get pods -n "$NAMESPACE"; echec "$objet n'est pas prêt. Diagnostic : export KUBECONFIG=$KUBECONFIG ; kubectl describe pod -n $NAMESPACE <nom>"; }
   ok "$objet"
 done
+VERSION=$(kubectl get deployment api -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')
+VERSION=${VERSION##*:}
 
 # --- 9. Load Balancer, adresse publique, vérification ----------------------------------------------
 etape "9/9  Load Balancer et adresse publique"
@@ -232,10 +283,10 @@ titre "GARDIEN TOURNE SUR AWS  ($(( ($(date +%s) - DEBUT) / 60 )) min)"
 echo "Site            : http://$LB"
 echo "Version images  : $VERSION"
 echo "Coût session    : $(tf session output -raw cout_par_heure 2> /dev/null) + Load Balancer 0,025 \$/h + disque 1 Go"
-if [ "$JENKINS" = true ]; then
-  echo "Jenkins         : $(tf session output -raw jenkins_adresse)   (utilisateur admin, prêt 5 à 8 min après la création de l'EC2)"
-  echo "Mot de passe    : bash scripts/aws-etat.sh --jenkins   (affiché seulement sur ton écran, pas dans une capture !)"
-fi
+echo "Jenkins         : $(tf session output -raw jenkins_adresse)   (utilisateur admin)"
+echo "Mot de passe    : bash scripts/aws-etat.sh --jenkins   (affiché seulement sur ton écran, pas dans une capture !)"
+echo "CI/CD           : chaque push sur la branche « $BRANCHE » relance Jenkins (Git vérifié toutes les 2 min) :"
+echo "                  tests -> images -> Trivy -> ECR -> déploiement EKS, retour arrière si échec"
 if [ "$MONITORING" -eq 1 ] && command -v helm > /dev/null 2>&1; then
   echo "Grafana         : export KUBECONFIG=$KUBECONFIG ; kubectl port-forward -n monitoring svc/monitoring-grafana 3001:80  → http://localhost:3001"
 fi

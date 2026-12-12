@@ -36,9 +36,9 @@ variable "nb_noeuds" {
 }
 
 variable "avec_jenkins" {
-  description = "Créer l'EC2 Jenkins (pour montrer le pipeline sur AWS). false = 0,04 $/h économisés."
+  description = "Créer l'EC2 Jenkins. Toujours true avec scripts/aws-demarrer.sh : c'est Jenkins qui déploie l'application."
   type        = bool
-  default     = false
+  default     = true
 }
 
 # Jenkins + docker build + scan Trivy : 4 Go nécessaires (t3.small, 2 Go, manque de mémoire pendant les builds)
@@ -69,4 +69,14 @@ variable "github_token" {
 variable "depot_git" {
   type    = string
   default = "https://github.com/nouha-bouti/gardien.git"
+}
+
+variable "branche_git" {
+  description = "Branche surveillée par Jenkins : chaque push sur cette branche relance le pipeline. Fournie par scripts/aws-demarrer.sh (branche Git en cours)"
+  type        = string
+  default     = "main"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._/-]+$", var.branche_git))
+    error_message = "Nom de branche invalide (lettres, chiffres, . _ / - seulement)."
+  }
 }

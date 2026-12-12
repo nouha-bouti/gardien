@@ -30,7 +30,7 @@ case "${1:-}" in
   --jenkins)
     tf_init session
     ADR=$(tf session output -raw jenkins_adresse 2> /dev/null)
-    [ -n "$ADR" ] || echec "pas de Jenkins dans la session (bash scripts/aws-demarrer.sh --jenkins)"
+    [ -n "$ADR" ] || echec "pas de Jenkins dans la session (bash scripts/aws-demarrer.sh)"
     echo "Jenkins      : $ADR"
     echo "Utilisateur  : admin"
     echo "Mot de passe : $(tf session output -raw jenkins_mot_de_passe)"

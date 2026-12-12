@@ -1,0 +1,48 @@
+# Droits de Jenkins dans le cluster (seulement le namespace gardien).
+#
+# Jenkins DÉPLOIE l'application (kubectl apply -k k8s/overlays/aws) : il peut créer et modifier
+# les objets de l'application (Deployments, StatefulSet, Services, ConfigMap, HPA).
+# Il ne peut PAS toucher aux Secrets, au namespace, à la StorageClass ni à ces droits eux-mêmes :
+# ceux-là sont préparés par scripts/aws-demarrer.sh (overlay aws-plateforme).
+# Pas de « delete » non plus : Jenkins ne peut rien supprimer.
+#
+# Pourquoi le groupe « system:nodes » ? Dans le Learner Lab on ne peut pas créer de rôle IAM :
+# l'EC2 Jenkins et les nœuds EKS utilisent tous les deux LabRole. EKS reconnaît donc Jenkins
+# comme un « nœud » (groupe system:nodes). Conséquence assumée : les nœuds ont les mêmes droits
+# que Jenkins, et seulement dans le namespace gardien.
+# Sur un vrai compte, on créerait un rôle IAM dédié à Jenkins avec une « access entry » EKS.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deployeur-jenkins
+rules:
+  # créer / mettre à jour l'application (kubectl apply) et revenir en arrière (rollout undo)
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  # suivre le déploiement (rollout status / undo) et lire les erreurs
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "controllerrevisions"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployeur-jenkins
+subjects:
+  - kind: Group
+    name: system:nodes
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: deployeur-jenkins
+  apiGroup: rbac.authorization.k8s.io

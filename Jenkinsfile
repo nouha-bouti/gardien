@@ -1,10 +1,19 @@
 // Pipeline CI/CD de Gardien
 //
+// LANCEMENT AUTOMATIQUE : Jenkins vérifie Git toutes les 2 minutes (triggers / pollSCM).
+// Chaque nouveau commit poussé sur la branche surveillée relance le pipeline, sans clic.
+//
+//   CIBLE = auto  : (par défaut, et pour les lancements automatiques)
+//                   aws sur l'EC2 Jenkins d'AWS (variable CIBLE_PAR_DEFAUT=aws), local sur le PC
 //   CIBLE = local : Tests -> Construction des images -> Scan Trivy
 //                   (les images restent dans Docker Desktop avec le tag « local » ;
 //                    puis  .\scripts\deployer-local.ps1 -SansBuild  les envoie dans Minikube)
-//   CIBLE = aws   : la même chose + envoi dans Amazon ECR -> mise à jour des pods sur EKS
-//                   -> vérification -> retour arrière automatique si le déploiement échoue
+//   CIBLE = aws   : la même chose + envoi dans Amazon ECR -> DÉPLOIEMENT de l'application sur EKS
+//                   (kubectl apply -k k8s/overlays/aws) -> vérification
+//                   -> retour arrière automatique si le déploiement échoue
+//
+// La plateforme (namespace, Secrets du .env, StorageClass, droits de Jenkins) est préparée une fois
+// par session par  bash scripts/aws-demarrer.sh  ; tout le reste est fait ici.
 //
 // La machine Jenkins a seulement besoin de : git, docker (et, pour aws : aws cli + kubectl).
 // Les tests tournent dans un conteneur, avec une vraie base PostgreSQL à côté.
@@ -14,9 +23,17 @@ pipeline {
     agent any
 
     parameters {
-        choice(name: 'CIBLE', choices: ['local', 'aws'], description: 'local = PC (Minikube) ; aws = Amazon EKS')
+        choice(name: 'CIBLE', choices: ['auto', 'local', 'aws'],
+               description: 'auto = aws sur le Jenkins d\'AWS, local sur le PC ; local = PC (Minikube) ; aws = Amazon EKS')
         booleanParam(name: 'BLOQUER_SI_FAILLE', defaultValue: true,
                      description: 'Arrêter le pipeline si Trivy trouve une faille CRITIQUE corrigeable')
+    }
+
+    // Relance automatique : Git vérifié toutes les 2 minutes, build seulement s'il y a un nouveau commit.
+    // (pas de webhook : le Jenkins du Learner Lab n'est ouvert qu'à votre IP et change d'adresse
+    //  à chaque session, GitHub ne pourrait pas le joindre)
+    triggers {
+        pollSCM('H/2 * * * *')
     }
 
     environment {
@@ -34,12 +51,22 @@ pipeline {
         timestamps()
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '15'))
-        timeout(time: 45, unit: 'MINUTES')
+        timeout(time: 60, unit: 'MINUTES')
     }
 
     stages {
         stage('Code') {
             steps {
+                script {
+                    // « auto » : aws sur l'EC2 Jenkins (CIBLE_PAR_DEFAUT=aws, mis par Terraform), local ailleurs
+                    def choix = params.CIBLE ?: 'auto'
+                    if (choix == 'auto') {
+                        choix = sh(script: 'echo "${CIBLE_PAR_DEFAUT:-local}"', returnStdout: true).trim()
+                    }
+                    env.CIBLE_EFFECTIVE = choix
+                    def cause = currentBuild.getBuildCauses('hudson.triggers.SCMTrigger$SCMTriggerCause') ? 'nouveau commit (automatique)' : 'lancé à la main'
+                    echo "Cible : ${choix}   (paramètre CIBLE = ${params.CIBLE ?: 'auto'}, ${cause})"
+                }
                 sh '''
                     echo "Commit : $(git rev-parse --short HEAD) - $(git log -1 --pretty=%s)"
                     docker version --format 'Docker {{.Server.Version}}'
@@ -119,7 +146,7 @@ pipeline {
         }
 
         stage('Envoi dans Amazon ECR') {
-            when { expression { params.CIBLE == 'aws' } }
+            when { expression { env.CIBLE_EFFECTIVE == 'aws' } }
             steps {
                 sh '''
                     COMPTE=$(aws sts get-caller-identity --query Account --output text)
@@ -140,46 +167,56 @@ pipeline {
         }
 
         stage('Déploiement sur EKS') {
-            when { expression { params.CIBLE == 'aws' } }
+            when { expression { env.CIBLE_EFFECTIVE == 'aws' } }
             steps {
                 sh '''
                     REGISTRE=$(cat registre.txt)
+                    COMPTE=${REGISTRE%%.*}
                     aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --kubeconfig ./kubeconfig
                     export KUBECONFIG=./kubeconfig
 
-                    # Premier déploiement de la session : fait par scripts/aws-demarrer.sh (secrets, overlay, Load Balancer)
-                    if ! kubectl -n "$NAMESPACE" get deployment api > /dev/null 2>&1; then
-                        echo "Images $VERSION envoyées dans ECR. Gardien n'est pas encore dans EKS : bash scripts/aws-demarrer.sh"
-                        exit 0
+                    # La plateforme (namespace, Secrets du .env, droits de Jenkins) vient de scripts/aws-demarrer.sh
+                    if [ "$(kubectl -n "$NAMESPACE" auth can-i create deployments 2> /dev/null)" != "yes" ]; then
+                        echo "Plateforme pas prête dans EKS (namespace, Secrets, droits de Jenkins) : bash scripts/aws-demarrer.sh"
+                        exit 1
                     fi
 
-                    kubectl -n "$NAMESPACE" set image deployment/api    api="$REGISTRE/gardien-backend:$VERSION"
-                    kubectl -n "$NAMESPACE" set image deployment/worker worker="$REGISTRE/gardien-backend:$VERSION"
-                    kubectl -n "$NAMESPACE" set image deployment/web    web="$REGISTRE/gardien-web:$VERSION"
+                    # Overlay aws rempli dans une copie (k8s/ ne change pas) : compte, version, adresse du Load Balancer
+                    LB=$(kubectl -n "$NAMESPACE" get svc web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2> /dev/null || true)
+                    rm -rf rendu-k8s && cp -R k8s rendu-k8s
+                    sed -i -e "s/COMPTE/$COMPTE/g" -e "s/\\"VERSION\\"/\\"$VERSION\\"/g" -e "s/ADRESSE-DU-LB/${LB:-ADRESSE-DU-LB}/g" \
+                        rendu-k8s/overlays/aws/kustomization.yaml
+
+                    # Crée l'application au premier passage, la met à jour ensuite (nouvelle version des images)
+                    kubectl apply -k rendu-k8s/overlays/aws
 
                     # Mise à jour progressive : si un pod ne démarre pas, on revient à la version d'avant
+                    kubectl -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
                     for d in api worker web; do
-                        if ! kubectl -n "$NAMESPACE" rollout status deployment/$d --timeout=240s; then
+                        if ! kubectl -n "$NAMESPACE" rollout status deployment/$d --timeout=420s; then
                             echo "Échec du déploiement de $d : retour à la version précédente"
+                            kubectl -n "$NAMESPACE" get pods
                             for r in api worker web; do kubectl -n "$NAMESPACE" rollout undo deployment/$r || true; done
                             exit 1
                         fi
                     done
+                    echo "Version $VERSION déployée sur EKS"
                 '''
             }
         }
 
         stage('Vérification') {
-            when { expression { params.CIBLE == 'aws' } }
+            when { expression { env.CIBLE_EFFECTIVE == 'aws' } }
             steps {
                 sh '''
                     export KUBECONFIG=./kubeconfig
                     kubectl -n "$NAMESPACE" get deployment api > /dev/null 2>&1 || exit 0
                     LB=$(kubectl -n "$NAMESPACE" get svc web -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
                     echo "Adresse publique : http://$LB"
-                    for i in $(seq 1 20); do
-                        curl -fsS "http://$LB/api/sante" && exit 0
-                        sleep 6
+                    # premier déploiement : le DNS du Load Balancer peut prendre 2 à 5 minutes
+                    for i in $(seq 1 60); do
+                        curl -fsS --max-time 5 "http://$LB/api/sante" && exit 0
+                        sleep 10
                     done
                     echo "L'application ne répond pas sur http://$LB/api/sante"
                     exit 1
@@ -191,13 +228,13 @@ pipeline {
     post {
         success {
             script {
-                if (params.CIBLE == 'local') {
+                if (env.CIBLE_EFFECTIVE == 'local') {
                     echo 'Images prêtes. Pour Minikube :  .\\scripts\\deployer-local.ps1 -SansBuild'
                 }
             }
         }
         always {
-            sh 'rm -f kubeconfig registre.txt; docker image prune -f > /dev/null || true'
+            sh 'rm -rf kubeconfig registre.txt rendu-k8s; docker image prune -f > /dev/null || true'
         }
     }
 }

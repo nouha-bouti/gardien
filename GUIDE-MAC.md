@@ -90,7 +90,7 @@ Tout est expliqué dans **[DEPLOIEMENT.md](DEPLOIEMENT.md)**. En bref :
 ```bash
 brew install awscli terraform kubectl helm     # une fois (déjà fait par preparer-mac.sh)
 # Learner Lab : Start Lab → AWS Details → AWS CLI : Show → coller le bloc dans ~/.aws/credentials
-bash scripts/aws-demarrer.sh                   # ≈ 25 min ; --jenkins pour Jenkins, --monitoring pour Grafana
+bash scripts/aws-demarrer.sh                   # ≈ 45 min ; Jenkins déploie Gardien, --monitoring pour Grafana
 bash scripts/aws-etat.sh                       # budget estimé (email automatique tous les 5 $)
 bash scripts/aws-arreter.sh                    # À CHAQUE FIN D'ESSAI, avant End Lab
 ```

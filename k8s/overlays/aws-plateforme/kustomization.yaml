@@ -1,0 +1,20 @@
+# Gardien sur AMAZON EKS : la PLATEFORME, préparée par scripts/aws-demarrer.sh (droits d'administrateur).
+#   - le namespace gardien
+#   - la StorageClass gp3 (disques EBS de PostgreSQL, Prometheus, Grafana)
+#   - les droits de Jenkins dans le namespace gardien (jenkins-rbac.yaml)
+# Les Secrets (.env) sont aussi créés par le script, jamais par Jenkins.
+# L'APPLICATION elle-même est dans k8s/overlays/aws : c'est Jenkins qui la déploie.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gardien   # pour le Role et le RoleBinding de Jenkins
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: gardien
+    includeSelectors: false
+
+resources:
+  - namespace.yaml   # même contenu que k8s/base/namespace.yaml (kustomize refuse un fichier hors du dossier)
+  - storageclass-gp3.yaml
+  - jenkins-rbac.yaml

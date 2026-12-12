@@ -149,7 +149,8 @@ docker exec gardien-jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 2. **New Item** → nom `gardien` → **Pipeline** → OK.
 3. Section *Pipeline* : **Pipeline script from SCM** → **Git** → Repository URL : `file:///depot`
    → Branch : `*/main` (votre branche : `git branch --show-current`) → Script Path : `Jenkinsfile` → **Save**.
-4. **Build Now** (le 1er build utilise CIBLE = local). Les suivants : **Build with Parameters**.
+4. **Build Now** (CIBLE = auto, c'est-à-dire local sur le PC). Les suivants : **Build with Parameters**, ou rien :
+   après ce premier build, Jenkins vérifie Git toutes les 2 minutes et relance le pipeline à chaque nouveau commit.
 
 Attendu dans *Stage View* : `Code` → `Tests` (36 tests, onglet *Test Result*) → `Construction des images`
 → `Scan de sécurité (Trivy)` en vert. Les étapes ECR / EKS / Vérification sont grisées (seulement si CIBLE = aws).

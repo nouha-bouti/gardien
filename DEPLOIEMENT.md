@@ -25,7 +25,7 @@ L'infrastructure Terraform est coupée en deux, pour ne payer que pendant les es
 | --- | --- | --- | --- | --- |
 | **État** | créé par le script (AWS CLI) | bucket S3 versionné de l'état Terraform + table DynamoDB de verrous | ≈ 0 $ | tout le projet |
 | **Socle** | `infra/terraform/socle` | VPC + 2 sous-réseaux publics (sans NAT), dépôts **ECR**, files **SQS**, tables **DynamoDB**, buckets **S3**, 5 **Lambda** métier, **EventBridge**, **SNS**, alarme DLQ, **surveillance du budget** | ≈ 0,50 $ par mois | tout le projet |
-| **Session** | `infra/terraform/session` | cluster **EKS**, 2 nœuds **t3.medium**, modules EKS (ebs-csi, metrics-server…), alarme CPU, **EC2 Jenkins** (option) + ce que Kubernetes crée : **Load Balancer**, disque **EBS** de PostgreSQL | ≈ 0,22 $/h (0,27 $/h avec Jenkins) | créée au début de l'essai, **détruite à la fin** |
+| **Session** | `infra/terraform/session` | cluster **EKS**, 2 nœuds **t3.medium**, modules EKS (ebs-csi, metrics-server…), alarme CPU, **EC2 Jenkins** + ce que Kubernetes crée : **Load Balancer**, disque **EBS** de PostgreSQL | ≈ 0,27 $/h | créée au début de l'essai, **détruite à la fin** |
 
 > **Buckets S3 créés avec l'AWS CLI.** Le Learner Lab a une règle d'organisation (SCP) qui interdit
 > `s3:GetBucketObjectLockConfiguration`. La ressource Terraform `aws_s3_bucket` lit toujours ce réglage et
@@ -68,7 +68,7 @@ flowchart LR
 | Où | Choix | Pourquoi |
 | --- | --- | --- |
 | Nœuds EKS | **2 × t3.medium** (2 vCPU, 4 Go) | Gardien demande ≈ 1 Go (api 2→5 × 160 Mo, worker 2 × 192 Mo, web 2 × 32 Mo, postgres 256 Mo), Prometheus + Grafana ≈ 1,5 Go, système EKS ≈ 0,5 Go. 2 × 4 Go = 8 Go : de la marge pour le HPA. Un t3.medium accepte 17 pods (34 pour 2) ; un **t3.small** n'en accepte que 11 et n'a que 2 Go : trop juste avec le monitoring. Un t3.large coûterait le double pour rien. 2 nœuds = 2 zones : si une zone tombe, Gardien continue. |
-| Jenkins | **t3.medium**, disque 30 Go | Jenkins (Java) + `docker build` de 2 images + Trivy : 1,5 à 3 Go de mémoire pendant un build. Un t3.small manquerait de mémoire. 30 Go pour les images et la base Trivy. Option `--jenkins` : on ne le paie que quand on montre la CI/CD. |
+| Jenkins | **t3.medium**, disque 30 Go | Jenkins (Java) + `docker build` de 2 images + Trivy : 1,5 à 3 Go de mémoire pendant un build. Un t3.small manquerait de mémoire. 30 Go pour les images et la base Trivy. Créé à chaque session : c'est lui qui déploie l'application. |
 | Cluster EKS | version **1.36**, support **STANDARD** | 0,10 $/h. `upgrade_policy STANDARD` évite le support étendu (0,60 $/h). |
 | Réseau | sous-réseaux **publics, sans NAT Gateway** | Un NAT coûte 0,045 $/h + données : inutile ici (les nœuds ont une IP publique, sécurité par groupes de sécurité). |
 | Disques | **gp3** | moins cher que gp2 à taille égale. |
@@ -144,21 +144,21 @@ Ne jamais coller ces identifiants dans le chat, dans Git ou dans une capture d'�
 ```bash
 cd ~/gardien                       # Windows : cd /c/projets/gardien dans Git Bash
 git pull
-bash scripts/aws-demarrer.sh       # options : --jenkins  --monitoring  --sans-build
+bash scripts/aws-demarrer.sh       # option : --monitoring (Jenkins est toujours créé et déploie)
 ```
 
 Le script fait tout, dans l'ordre :
 
 | Étape | Ce qui se passe | Durée |
 | --- | --- | --- |
-| 1 | vérifie les outils, les identifiants (refuse LocalStack), Docker, `.env` | secondes |
+| 1 | vérifie les outils, les identifiants (refuse LocalStack), `.env` | secondes |
 | 2 | crée **si absents** le bucket d'état, la table de verrous et les buckets fichiers et rapports (AWS CLI) | 1 min |
 | 3 | construit les 6 paquets Lambda si absents | 1 min |
 | 4 | `terraform apply` du **socle** (ne change rien s'il existe déjà) ; signale les emails non confirmés | 1 à 3 min |
-| 5 | construit et pousse les images dans **ECR**, version = commit Git (rien à faire si déjà poussées) | 0 à 10 min |
-| 6 | `terraform apply` de la **session** : EKS, nœuds (+ Jenkins) | ≈ 15 min |
+| 5 | vérifie que la **branche Git en cours est poussée sur GitHub** : c'est elle que Jenkins surveillera (les images ne sont plus construites sur le PC : Docker n'est pas nécessaire) | secondes |
+| 6 | `terraform apply` de la **session** : EKS, nœuds, Jenkins | ≈ 15 min |
 | 7 | configure kubectl dans `.aws-rendu/kubeconfig` (le contexte Minikube n'est pas touché), attend les nœuds | 1 min |
-| 8 | secrets depuis `.env`, overlay `k8s/overlays/aws` rempli (compte, version, adresse) dans une copie, `kubectl apply -k` | 3 min |
+| 8 | **plateforme** (`k8s/overlays/aws-plateforme` : namespace, StorageClass gp3, droits de Jenkins) + secrets depuis `.env`, puis lance le **premier build Jenkins** et attend que **Jenkins** déploie l'application | 15 à 20 min |
 | 9 | attend le **Load Balancer**, met son adresse dans `PUBLIC_URL` (QR codes) et dans les Lambda, teste `/api/sante` | 3 à 5 min |
 
 À la fin : l'adresse du site (ouverte automatiquement), le coût par heure et l'estimation du budget.
@@ -181,7 +181,7 @@ kubectl get pods -n gardien -o wide                # pods répartis sur les 2 n�
 | Incident | `aws dynamodb scan --table-name gardien-incidents` | une ligne + un rapport dans `s3://gardien-rapports-<compte>` |
 | HPA | `bash scripts/test-charge.sh --aws` puis `kubectl get hpa -n gardien -w` | 2 → 5 copies de l'api |
 | Vraie alarme | laisser la charge 10 min | alarme `gardien-cpu-noeuds-eleve` → incident |
-| Budget | `bash scripts/aws-etat.sh` | ≈ 0,22 $/h pendant la session |
+| Budget | `bash scripts/aws-etat.sh` | ≈ 0,27 $/h pendant la session (EKS + nœuds + Jenkins) |
 
 Arrêter la charge : `bash scripts/test-charge.sh --arreter --aws`.
 
@@ -202,24 +202,37 @@ Ensuite seulement : **End Lab**.
 > `aws-arreter.sh` avant. Si vous oubliez, l'email de rappel (4 h) vous le dira : Start Lab, copier les
 > identifiants, `bash scripts/aws-arreter.sh`.
 
-## 6. Jenkins sur AWS (option `--jenkins`)
+## 6. Jenkins sur AWS (CI/CD, toujours créé)
 
 ```bash
 export GITHUB_TOKEN=ghp_...        # seulement si le dépôt GitHub est PRIVÉ (jeton « lecture seule », voir plus bas)
-bash scripts/aws-demarrer.sh --jenkins
+bash scripts/aws-demarrer.sh
 bash scripts/aws-etat.sh --jenkins # adresse + mot de passe admin (ne pas faire de capture d'écran)
 ```
+
+**C'est toujours Jenkins qui teste, construit et déploie l'application**, et il la redéploie tout seul
+à chaque push :
+
+| Qui | Fait quoi |
+| --- | --- |
+| `aws-demarrer.sh` (une fois par session) | infrastructure (Terraform), **plateforme** dans EKS (namespace, StorageClass, droits de Jenkins, Secrets du `.env`), lance le **premier** build Jenkins et attend la fin, puis met l'adresse du Load Balancer dans `PUBLIC_URL` et les Lambda |
+| **Jenkins** (premier build, puis **chaque push**) | tests → images → scan Trivy → ECR → **déploiement EKS** (`kubectl apply -k k8s/overlays/aws`) → vérification, retour arrière si échec |
 
 Jenkins démarre **déjà configuré** (Configuration as Code, aucun assistant, aucun clic) :
 
 - utilisateur `admin` avec un mot de passe tiré au hasard par Terraform ;
-- le job **`gardien`** existe déjà, branché sur `https://github.com/nouha-bouti/gardien.git` (branche `main`) ;
+- le job **`gardien`** existe déjà, branché sur `https://github.com/nouha-bouti/gardien.git`, **branche en cours**
+  sur le PC au lancement du script (elle doit être poussée sur GitHub : le script le vérifie) ;
+- **lancement automatique** : le `Jenkinsfile` demande à Jenkins de vérifier GitHub toutes les 2 minutes
+  (`triggers { pollSCM('H/2 * * * *') }`) ; chaque nouveau commit relance le pipeline, avec `CIBLE = auto` (= `aws`
+  sur ce Jenkins). Pas de webhook GitHub : ce Jenkins n'est ouvert qu'à votre IP et change d'adresse à chaque
+  session, GitHub ne pourrait pas le joindre ;
 - droits AWS par `LabInstanceProfile` (LabRole) : aucune clé dans Jenkins ;
 - port 8080 ouvert **seulement pour votre IP** (détectée par le script).
 
-Comptez 5 à 8 minutes après la fin du script pour que Jenkins soit prêt (installation de Docker et des plugins).
-Puis : job `gardien` → **Build with Parameters** → `CIBLE = aws`. Le pipeline teste, construit, scanne (Trivy),
-pousse dans ECR (version `numéro-commit`) et met à jour les pods dans EKS, avec retour arrière si ça échoue.
+Tester la CI/CD : modifier le code, `git commit`, `git push` → dans les 2 minutes un build démarre tout seul
+(« Started by an SCM change ») → 10 à 15 minutes plus tard la nouvelle version est en ligne. Lancer à la main
+reste possible : job `gardien` → **Build with Parameters**.
 
 **Jeton GitHub** (dépôt privé seulement) : GitHub → Settings → Developer settings → Fine-grained tokens →
 dépôt `gardien`, permission *Contents : Read-only*. Le mettre seulement dans `export GITHUB_TOKEN=…` dans le
@@ -255,12 +268,12 @@ Le script demande de taper `oui`, puis vérifie qu'il ne reste rien de payant.
 | `ce sont les identifiants de LocalStack` | `unset AWS_PROFILE` (ou fermer le terminal), puis relancer |
 | `Error acquiring the state lock` | une autre commande Terraform tourne (ou a été coupée) : attendre, ou `terraform -chdir=infra/terraform/session force-unlock <ID>` |
 | `terraform destroy` échoue (VPC encore utilisé) | relancer `bash scripts/aws-arreter.sh` 2 minutes plus tard (le Load Balancer met du temps à partir) |
-| Pods `ImagePullBackOff` | relancer `aws-demarrer.sh` sans `--sans-build` (image absente de ECR) |
+| Pods `ImagePullBackOff` | image absente de ECR : relancer le build Jenkins (job `gardien` → Build Now) |
 | Pods `Pending` | `kubectl describe pod …` : souvent pas assez de place → ne pas lancer `--monitoring` avec 2 nœuds déjà chargés, ou attendre le HPA |
 | Mac M1 : `exec format error` dans un pod | image construite sans `--platform linux/amd64` (le script le fait : ne pas pousser d'image à la main) |
 | Email de validation : `Connection unexpectedly closed` dans `aws logs tail /aws/lambda/gardien-notifications` | le réseau du Learner Lab coupe la connexion vers Gmail : la Lambda bascule seule sur **Amazon SNS** (email texte avec le lien de validation). Le validateur (`EMAIL_MANAGER`) doit confirmer l'abonnement « gardien-validations » une fois |
 | Pas d'email de budget | confirmer l'abonnement (spams), puis `bash scripts/aws-etat.sh --test-email` |
-| Jenkins ne répond pas | attendre 8 min ; votre IP a changé ? relancer `aws-demarrer.sh --jenkins` (met à jour l'accès) |
+| Jenkins ne répond pas | attendre 8 min ; votre IP a changé ? relancer `aws-demarrer.sh` (met à jour l'accès) |
 
 ## 10. Sécurité : à retenir
 
@@ -270,7 +283,8 @@ Le script demande de taper `oui`, puis vérifie qu'il ne reste rien de payant.
   par des variables d'environnement (`TF_VAR_…`), et à Kubernetes par des Secrets créés au lancement.
 - L'état Terraform est dans S3 (chiffré, versionné) avec un verrou DynamoDB : Ines et Nouha ne peuvent pas
   lancer `apply` en même temps sur le même compte.
-- Jenkins n'a que le droit « mettre à jour les images » dans le namespace `gardien` (`jenkins-rbac.yaml`), son
+- Jenkins ne peut que créer et mettre à jour les objets de l'application dans le namespace `gardien`
+  (`k8s/overlays/aws-plateforme/jenkins-rbac.yaml`) : ni Secrets, ni suppression, ni rien hors du namespace. Son
   port n'est ouvert qu'à votre IP, son mot de passe est aléatoire.
 - ECR : versions immuables et scan à l'envoi ; Trivy bloque le pipeline si faille critique corrigeable.
 - Grafana et Prometheus ne sont pas exposés.

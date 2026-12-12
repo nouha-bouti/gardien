@@ -1,7 +1,8 @@
-# Serveur Jenkins (EC2, FACULTATIF : avec_jenkins = true, ou  bash scripts/aws-demarrer.sh --jenkins).
-# Construit les images, les scanne, les pousse dans ECR, met à jour EKS.
+# Serveur Jenkins (EC2), créé à chaque session par  bash scripts/aws-demarrer.sh.
+# Teste, construit les images, les scanne, les pousse dans ECR et DÉPLOIE l'application sur EKS.
+# Il surveille la branche var.branche_git (toutes les 2 minutes) : chaque push relance le pipeline.
 # Ses droits AWS viennent de LabInstanceProfile (LabRole) : aucune clé dans Jenkins.
-# Droits Kubernetes : voir k8s/overlays/aws/jenkins-rbac.yaml.
+# Droits Kubernetes : voir k8s/overlays/aws-plateforme/jenkins-rbac.yaml.
 # Configuré AUTOMATIQUEMENT (Jenkins Configuration as Code) : compte « admin » avec un mot de passe
 # tiré au hasard (sortie jenkins_mot_de_passe), job « gardien » déjà créé : rien à cliquer.
 
@@ -83,6 +84,7 @@ resource "aws_instance" "jenkins" {
     mot_de_passe = random_password.jenkins[0].result
     github_token = var.github_token
     depot_git    = var.depot_git
+    branche_git  = var.branche_git
   })
   user_data_replace_on_change = true
 

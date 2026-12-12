@@ -1,8 +1,8 @@
 ﻿# Lance les scripts AWS de Gardien depuis PowerShell (Windows) : ils sont écrits en bash
 # (les mêmes que sur le Mac de Nouha) et tournent ici dans Git Bash, installé avec Git.
 #
-#   .\scripts\aws.ps1 demarrer                 = bash scripts/aws-demarrer.sh
-#   .\scripts\aws.ps1 demarrer --jenkins       = avec l'EC2 Jenkins
+#   .\scripts\aws.ps1 demarrer                 = bash scripts/aws-demarrer.sh (EKS + Jenkins, qui déploie)
+#   .\scripts\aws.ps1 demarrer --monitoring    = + Prometheus et Grafana
 #   .\scripts\aws.ps1 arreter                  = fin de l'essai (détruit la session, garde le socle)
 #   .\scripts\aws.ps1 etat                     = budget estimé + ce qui coûte
 #   .\scripts\aws.ps1 etat --corriger 7.40     = recaler sur « Used $ » du Learner Lab

@@ -1,18 +1,19 @@
-# Gardien sur AMAZON EKS. Les valeurs en MAJUSCULES sont remplies AUTOMATIQUEMENT par
-# scripts/aws-demarrer.sh (dans une copie temporaire, ce fichier ne change jamais) :
+# L'APPLICATION Gardien sur AMAZON EKS. Déployée par JENKINS (Jenkinsfile, étape « Déploiement sur EKS »,
+# premier build lancé par scripts/aws-demarrer.sh, puis à chaque push).
+# Les valeurs en MAJUSCULES sont remplies AUTOMATIQUEMENT dans une copie temporaire
+# (ce fichier ne change jamais) :
 #   COMPTE         -> numéro du compte AWS du Learner Lab (images ECR + bucket des fichiers)
-#   VERSION        -> version des images poussées dans ECR (commit Git)
-#   ADRESSE-DU-LB  -> adresse du Load Balancer, connue après le déploiement (PUBLIC_URL)
-# Ensuite, Jenkins change seulement la version des images (kubectl set image).
+#   VERSION        -> version des images poussées dans ECR
+#   ADRESSE-DU-LB  -> adresse du Load Balancer, connue après le premier déploiement (PUBLIC_URL)
+# Le namespace, la StorageClass gp3 et les droits de Jenkins sont dans k8s/overlays/aws-plateforme
+# (appliqué AVANT par le script, avec les droits d'administrateur), ainsi que les Secrets.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-namespace: gardien   # aussi pour les fichiers propres à cet overlay
+namespace: gardien
 
 resources:
   - ../../base
-  - storageclass-gp3.yaml
-  - jenkins-rbac.yaml
 
 images:
   - name: gardien-backend
@@ -23,6 +24,13 @@ images:
     newTag: "VERSION"
 
 patches:
+  # Le namespace vient de l'overlay aws-plateforme : Jenkins n'a pas le droit d'y toucher
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: gardien
   # Les pods utilisent les vrais SQS et DynamoDB : SQS_ENDPOINT et DYNAMODB_ENDPOINT restent vides.
   # Les droits AWS viennent de LabRole, porté par les nœuds : aucune clé dans le cluster.
   - target:

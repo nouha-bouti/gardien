@@ -29,6 +29,8 @@ docker build -t gardien-jenkins /opt/jenkins
 docker run -d --name jenkins --restart unless-stopped -u root \
   -p 8080:8080 \
   -e AWS_DEFAULT_REGION=${region} \
+  -e CIBLE_PAR_DEFAUT=aws \
+  -e BRANCHE_GIT=${branche_git} \
   -e JAVA_OPTS="-Djenkins.install.runSetupWizard=false" \
   -e CASC_JENKINS_CONFIG=/var/jenkins_home/casc.yaml \
   --env-file /opt/jenkins/secrets.env \

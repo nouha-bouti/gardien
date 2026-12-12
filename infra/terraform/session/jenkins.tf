@@ -61,7 +61,7 @@ resource "aws_security_group_rule" "jenkins_vers_eks" {
   protocol                 = "tcp"
   security_group_id        = aws_eks_cluster.c.vpc_config[0].cluster_security_group_id
   source_security_group_id = aws_security_group.jenkins[0].id
-  description              = "Jenkins vers l'API du cluster EKS"
+  description              = "Jenkins vers API du cluster EKS"
 }
 
 resource "aws_instance" "jenkins" {
